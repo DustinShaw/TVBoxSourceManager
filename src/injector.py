@@ -27,7 +27,7 @@ from datetime import datetime
 # 版本号：常规写作「发布日期+时间」YYMMDDHHMM（build.py 会核对日期部分=今天）；
 # 临时节假日版可直接写标记串（如“2026 国庆特别版”），build.py 检测到非 10 位数字
 # 会自动跳过日期核对并给出提示。恢复常规发版时改回 YYMMDDHHMM 即可。
-APP_VERSION = "1.6.0"        # 语义化三段式版本（major.minor.patch；exe 名「TVBox源管家 v<版本>.exe」）
+APP_VERSION = "1.7.0"        # 语义化三段式版本（major.minor.patch；exe 名「TVBox源管家 v<版本>.exe」）
                              # 历史：2026-10-10 之前用 YYMMDDHHMM 时间戳，本版起统一为三段式。
 APP_NAME = "TVBox源管家"             # 应用名（窗口标题基础名；版本号移入「关于」）
 APP_TITLE = APP_NAME            # 主窗口标题基础名（实际标题 = 仓库路径 — TVBox源管家）
@@ -5053,8 +5053,9 @@ def run_gui():
                 "<b>能力卡</b>　按能力链检测：加载 → 分类 → 列表 → 详情 → 搜索 → 播放地址。"
                 "“未检测 / 未实现 / 空结果”分别记录，不把没测到等同于源不支持。"
                 "<b>分类栏出不来 = 死源</b>；后续阶段失败只表示对应能力未通过本次检测。"
-                "<br><b>操作提示</b>　💡 双击一行 = 按 type 打开对应目标（本地 .py / 所依赖的 jar / API 链接）；"
-                "右键 = 编辑配置 / 打开目标（按 type）/ 禁用 / 删除。")
+                "<br><b>操作提示</b>　💡 Ctrl/Shift 点选可多选（批量测活 / 批量删除）；"
+                "双击一行 = 按 type 打开对应目标（本地 .py / 所依赖的 jar / API 链接）；"
+                "右键 = 编辑配置 / 打开目标（按 type）/ 禁用 / 删除（多选时删全部选中项）。")
             tip.setTextFormat(Qt.RichText)
             tip.setWordWrap(True)
             root.addWidget(tip)
@@ -5065,6 +5066,7 @@ def run_gui():
                  "列表数量", "说明", "能力标签"])
             self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
             self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+            self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)  # Ctrl/Shift 多选：批量测活 / 批量删除
             self.table.verticalHeader().setVisible(False)
             try:
                 hh = self.table.horizontalHeader()
@@ -5394,6 +5396,42 @@ def run_gui():
                 QMessageBox.warning(self, "操作失败", str(ex))
             self._show_detail()
 
+        def _act_del_selected(self):
+            """批量删除：把能力卡里选中的多行同步到父表，再复用父表的 del_row 确认流程。"""
+            keys = self._selected_keys()
+            if not keys:
+                return
+            p = self.parent()
+            if p is None or not hasattr(p, "del_row"):
+                return
+            ptable = getattr(p, "table", None)
+            if ptable is None:
+                return
+            rows = []
+            for k in keys:
+                try:
+                    r = p._row_of_key(k)
+                except Exception:
+                    r = -1
+                if r is not None and 0 <= r < ptable.rowCount():
+                    rows.append(r)
+            if not rows:
+                QMessageBox.information(self, "提示", "配置里找不到选中的站点（可能已被删除）。")
+                return
+            try:
+                p.table.clearSelection()
+                for r in rows:
+                    p.table.selectionModel().select(
+                        p.table.model().index(r, 0),
+                        QItemSelectionModel.Select | QItemSelectionModel.Rows)
+            except Exception:
+                pass
+            try:
+                p.del_row()   # 父表内部按 selectionModel().selectedRows() 批量处理 + 确认
+            except Exception as ex:
+                QMessageBox.warning(self, "操作失败", str(ex))
+            self._show_detail()
+
         def _ctx_menu(self, pos):
             """右键菜单：查看/修改配置、打开 .py、打开目录、禁用/启用、删除。"""
             try:
@@ -5406,10 +5444,15 @@ def run_gui():
             if it is None:
                 return
             key, name, entry, api, ext = it
-            try:
-                self.table.selectRow(row)
-            except Exception:
-                pass
+            # 右键落在已选中的行且选中多行 → 保留多选，提供「删除选中 N 项」；
+            # 否则只选右键这一行，维持原「删除该站点」语义。
+            sel_keys = self._selected_keys()
+            multi = key in sel_keys and len(sel_keys) > 1
+            if not multi:
+                try:
+                    self.table.selectRow(row)
+                except Exception:
+                    pass
             _parent = self.parent()
             _repo = getattr(_parent, "repo_dir", None) or self.base_dir
             tgt = open_target_of(entry, self.base_dir, _repo)
@@ -5437,7 +5480,10 @@ def run_gui():
             else:
                 menu.addAction("🚫 禁用该站点", lambda: self._act_in_parent(key, "disable_selected"))
             menu.addSeparator()
-            menu.addAction("🗑 删除该站点…", lambda: self._act_in_parent(key, "del_row"))
+            if multi:
+                menu.addAction("🗑 删除选中的 %d 项…" % len(sel_keys), self._act_del_selected)
+            else:
+                menu.addAction("🗑 删除该站点…", lambda: self._act_in_parent(key, "del_row"))
             menu.addSeparator()
             menu.addAction("💾 保存并写入配置", lambda: self._act_in_parent(key, "save"))
             try:
