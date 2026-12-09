@@ -6391,8 +6391,13 @@ def run_gui():
         # 上传单位是**清单**：仓库目录整体扫描（按排除规则过滤）+ 任意自定义文件/文件夹。
         # 不写死 py.json / py/ —— 即使用户没通过TVBox源管家改配置，也能把其它配置传上去。
         def _push_excludes(self):
-            """排除规则：设置里存的是逗号/换行分隔的 glob；没存过就用内置默认。"""
-            raw = QSettings("PyInjector", "PyInjector").value("upload/excludes", "")
+            """排除规则：界面输入框优先，其次注册表 upload/excludes，最后内置默认。"""
+            raw = ""
+            ed = getattr(self, "ed_excludes", None)
+            if ed is not None:
+                raw = ed.text().strip()
+            if not raw:
+                raw = QSettings("PyInjector", "PyInjector").value("upload/excludes", "")
             if isinstance(raw, str) and raw.strip():
                 parts = raw.replace("\n", ",").split(",")
                 return [x.strip() for x in parts if x.strip()]
@@ -6402,8 +6407,9 @@ def run_gui():
             st = QSettings("PyInjector", "PyInjector")
             v = QVBoxLayout(page)
             info = QLabel(
-                "通过 ADB 把<b>整个仓库目录</b>推到电视 / 盒子，也可临时加任意文件 / 文件夹"
-                "（不用TVBox源管家改过配置也能传其它配置）。默认排除构建产物、备份、版本库等；"
+                "通过 ADB 把文件推到电视 / 盒子。推荐<b>「＋ 按配置加入」</b>：只挑当前配置"
+                "引用的 py/json/jar 及其依赖，自动排除 .gitignore / LICENSE / *.spec / 文档等；"
+                "「＋ 加入仓库目录」是整目录扫描（按下方排除规则过滤），另可加任意文件 / 文件夹。"
                 "清单可逐项勾选。<b>上传的是磁盘上的文件</b>——主窗口里未保存的修改请先"
                 "「💾 保存并写入」再传。")
             info.setTextFormat(Qt.RichText)
@@ -6438,6 +6444,16 @@ def run_gui():
             g.addWidget(self.ed_remote, 2, 1, 1, 3)
             self.btn_wtest = QPushButton("测试写权限", clicked=self._push_test_write)
             g.addWidget(self.btn_wtest, 2, 4)
+
+            g.addWidget(QLabel("排除规则："), 3, 0)
+            self.ed_excludes = QLineEdit(str(st.value("upload/excludes", "") or ""))
+            self.ed_excludes.setPlaceholderText(
+                "留空=内置默认；逗号分隔 glob，如 *.spec, LICENSE, .gitignore, docs")
+            self.ed_excludes.setToolTip(
+                "「加入仓库目录 / 文件夹」时跳过匹配的文件或目录名。\n"
+                "留空使用内置默认（排除 .git/backups/dist/*.exe/*.log 等）。")
+            g.addWidget(self.ed_excludes, 3, 1, 1, 3)
+            g.addWidget(QLabel("（作用于目录扫描）"), 3, 4)
             v.addLayout(g)
 
             self.lbl_push_dev = QLabel("未连接设备（先填地址，点「连接并检测」）")
@@ -6456,6 +6472,7 @@ def run_gui():
             v.addWidget(self.tree_push, 2)
 
             hb = QHBoxLayout()
+            hb.addWidget(QPushButton("＋ 按配置加入", clicked=self._push_add_config))
             hb.addWidget(QPushButton("＋ 加入仓库目录", clicked=self._push_add_repo))
             hb.addWidget(QPushButton("＋ 文件…", clicked=self._push_add_files))
             hb.addWidget(QPushButton("＋ 文件夹…", clicked=self._push_add_dir))
@@ -6490,6 +6507,9 @@ def run_gui():
             st.setValue("upload/addr", self.ed_ip.text().strip())
             st.setValue("upload/port", int(self.sp_port.value()))
             st.setValue("upload/remote", self.ed_remote.text().strip() or "/sdcard/")
+            ed = getattr(self, "ed_excludes", None)
+            if ed is not None:
+                st.setValue("upload/excludes", ed.text().strip())
             st.setValue("upload/skip_same", 1 if self.chk_skip.isChecked() else 0)
 
         def _push_pick_adb(self):
@@ -6627,6 +6647,31 @@ def run_gui():
             if note:
                 self._status("清单新增 %d 个文件（重复跳过 %d）" % (added, dup))
             return added, dup
+
+        def _push_add_config(self):
+            """白名单：只收当前配置 + 它引用的本地 py/json/jar（含依赖），排除无关文件。"""
+            cfg = self._cfg_path()
+            root = self.repo_dir or self.base_dir
+            if not cfg or not os.path.isfile(cfg):
+                QMessageBox.warning(self, "配置文件", "找不到当前配置文件，请先在主窗口载入配置。")
+                return
+            if not root or not os.path.isdir(root):
+                QMessageBox.warning(self, "仓库目录", "当前没有可用的仓库目录，请先在主窗口选择。")
+                return
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                entries = pyinj_upload.build_config_plan(cfg, root)
+            finally:
+                QApplication.restoreOverrideCursor()
+            if not entries:
+                QMessageBox.information(
+                    self, "配置清单为空",
+                    "没能从配置里解析出本地文件。\n请确认配置已「💾 保存并写入」，且 api 指向的 "
+                    "py/js/jar 文件真实存在于仓库目录。")
+                return
+            n, dup = self._push_add_entries(entries, note=False)
+            self._status("按配置加入 %d 个文件（重复 %d）：%s"
+                         % (n, dup, os.path.basename(cfg)))
 
         def _push_add_repo(self):
             root = self.repo_dir or self.base_dir
@@ -7022,6 +7067,12 @@ def run_gui():
 
         def closeEvent(self, event):
             self._closed = True
+            # 关窗即保存上传参数（adb 路径 / 设备地址 / 远端目录 / 排除规则等），
+            # 不必非要点「连接并检测」或「开始上传」才落盘。
+            try:
+                self._push_save_settings()
+            except Exception:
+                pass
             try:
                 if self._worker is not None:
                     self._worker.stop()

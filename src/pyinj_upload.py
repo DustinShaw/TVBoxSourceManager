@@ -15,7 +15,8 @@
 
 对外主要接口：
     find_adb(explicit="")                  -> adb.exe 路径（找不到返回 ""）
-    scan_repo(root, excludes=None)         -> 仓库清单
+    scan_repo(root, excludes=None)         -> 仓库清单（黑名单：整目录减去排除项）
+    build_config_plan(config_path, repo_dir) -> 配置驱动清单（白名单：只收配置引用的本地文件）
     scan_tree(root, excludes, prefix, src) -> 任意目录清单
     build_plan(items, base_remote)         -> [{"local","rel","remote","size"}]
     upload_plan(adb, plan, ...)            -> 结果行列表
@@ -189,6 +190,64 @@ def scan_tree(root, excludes=None, prefix="", src="repo", max_files=MAX_SCAN_FIL
 def scan_repo(root, excludes=None):
     """扫描「TVBox源管家仓库目录」——整个目录，不写死具体文件名。"""
     return scan_tree(root, excludes=excludes, prefix="", src="repo")
+
+
+def build_config_plan(config_path, repo_dir, excludes=None):
+    """配置驱动清单（白名单）：只收配置文件本身 + 其中 sites 引用的本地文件。
+
+    与 scan_repo（整目录黑名单）不同：从 JSON/JSONC 配置解析所有站点，按 tvbox
+    引用口径收集 api / jar / ext 及 py/js 内 import 的同目录脚本，且只收磁盘上
+    真实存在的文件。远程 URL、未被引用的文件一律不收——避免把 .gitignore /
+    LICENSE / *.spec / docs 等无关文件传上电视。
+
+    返回 [{local, rel, size, src="config"}]，按 rel 排序；解析失败返回空清单。
+    """
+    config_path = os.path.abspath(str(config_path or ""))
+    repo_dir = os.path.abspath(str(repo_dir or ""))
+    if not config_path or not os.path.isfile(config_path):
+        return []
+    if not repo_dir or not os.path.isdir(repo_dir):
+        return []
+    try:
+        import pyinj_core
+        pairs = pyinj_core.load_sites_from_file(config_path)
+    except Exception:
+        pairs = []
+    out, seen = [], set()
+
+    def _add(local, rel):
+        rel = _posix(rel).strip("/")
+        local = os.path.abspath(str(local or ""))
+        if not rel or rel in seen or rel.startswith("..") or not os.path.isfile(local):
+            return
+        if excludes and should_exclude(rel, excludes):
+            return
+        seen.add(rel)
+        try:
+            size = os.path.getsize(local)
+        except OSError:
+            size = 0
+        out.append({"local": local, "rel": rel, "size": size, "src": "config"})
+
+    # 1) 配置文件本身（在仓库外时用文件名兜底）
+    rel_cfg = os.path.relpath(config_path, repo_dir).replace(os.sep, "/")
+    if rel_cfg.startswith(".."):
+        rel_cfg = os.path.basename(config_path)
+    _add(config_path, rel_cfg)
+
+    # 2) 所有站点引用的本地文件（含深层 import）
+    sites = [obj for obj, _dis in (pairs or []) if isinstance(obj, dict)]
+    if sites:
+        try:
+            planned = pyinj_core.plan_companion_files_local(repo_dir, repo_dir, sites)
+            for it in (planned.get("items") or []):
+                if it.get("missing"):
+                    continue
+                rel = it.get("rel") or ""
+                _add(os.path.join(repo_dir, rel.replace("/", os.sep)), rel)
+        except Exception:
+            pass
+    return sorted(out, key=lambda x: x["rel"])
 
 
 def custom_file(path):
