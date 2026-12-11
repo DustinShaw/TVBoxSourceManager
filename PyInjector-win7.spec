@@ -49,6 +49,8 @@ a = Analysis(
         'pyinj_upload',
         # 源能力卡（Qt5 链路与标准版一致）
         'pyinj_capability',
+        # 源新鲜度标注（Qt5 链路与标准版一致）：只标注不改配置
+        'pyinj_freshness',
     ],
     hookspath=[],
     hooksconfig={},

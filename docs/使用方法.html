@@ -114,7 +114,7 @@ tbody tr:nth-child(even){background:var(--card);}
 <div id="mask"></div>
 <div class="wrap">
 <aside>
-  <div class="brand">TVBox源管家 使用方法<small>v1.7.0</small></div>
+  <div class="brand">TVBox源管家 使用方法<small>v1.8.0</small></div>
   <nav>
     <a href="#first">0. 第一次使用</a>
     <a href="#scene-1">场景 1：注入新爬虫（.py → 配置）</a>
@@ -128,27 +128,28 @@ tbody tr:nth-child(even){background:var(--card);}
     <a href="#sec-3" class="lv2">① 资源存在性（自动，无需操作）</a>
     <a href="#sec-4" class="lv2">② 成人/短剧/直播检测（手动）</a>
     <a href="#sec-5" class="lv2">③ 连通性快检（手动）</a>
-    <a href="#sec-6" class="lv2">④ 需要走代理做检测时（🌐 代理服务器）</a>
+    <a href="#sec-6" class="lv2">④ 新鲜度标注（🕒 列）</a>
+    <a href="#sec-7" class="lv2">⑤ 需要走代理做检测时（🌐 代理服务器）</a>
     <a href="#scene-4">场景 4：临时停用某个源（不删除）</a>
     <a href="#scene-5">场景 5：处理"缺失 .py"的条目</a>
     <a href="#scene-6">场景 6：查重 / 去重</a>
-    <a href="#sec-7" class="lv2">判重口径（重要）</a>
+    <a href="#sec-8" class="lv2">判重口径（重要）</a>
     <a href="#scene-7">场景 7：把另一份配置合并进来（🔀 合并导入）</a>
     <a href="#scene-8">场景 8：管理直播 / 解析 / 广告等其它分区</a>
     <a href="#scene-9">场景 9：把仓库推到电视 / 盒子（📤 上传）</a>
     <a href="#faq">常见问题</a>
     <a href="#win7">Win7 版怎么来 / 怎么打</a>
     <a href="#backup">备份文件一览</a>
-    <a href="#sec-8">网页版（带书签目录）</a>
+    <a href="#sec-9">网页版（带书签目录）</a>
   </nav>
 </aside>
 <main>
-  <div class="top-note">本页由 <code>使用方法.md</code> 自动生成 · v1.7.0 —— 侧边栏可直接跳转章节。</div>
+  <div class="top-note">本页由 <code>使用方法.md</code> 自动生成 · v1.8.0 —— 侧边栏可直接跳转章节。</div>
 <h1 id="top">TVBox源管家 使用方法</h1>
-<blockquote><p>绿色单文件 exe，双击即用图形界面（不弹控制台黑窗）。面向普通用户，无需命令行。 本文按「我要做什么」组织，可直接按场景查阅。</p><p>🎉 <strong>当前版本：<code>1.7.0</code></strong>（语义化三段式：主版本.次版本.修订号）。<strong>主窗口与所有对话框的标题栏都带版本后缀</strong>， 例如 <code>D:\myrepo — TVBox源管家 v1.7.0</code>，提示弹窗也会自动补上——想确认版本看标题栏即可。</p><p>当前发布 <code>TVBox源管家 v1.7.0.exe</code>（Win10+，Qt6）。Win7 用户请使用历史版本 v1.6.0-Win7.exe，或按文末说明自行构建。</p></blockquote>
+<blockquote><p>绿色单文件 exe，双击即用图形界面（不弹控制台黑窗）。面向普通用户，无需命令行。 本文按「我要做什么」组织，可直接按场景查阅。</p><p>🎉 <strong>当前版本：<code>1.8.0</code></strong>（语义化三段式：主版本.次版本.修订号）。<strong>主窗口与所有对话框的标题栏都带版本后缀</strong>， 例如 <code>D:\myrepo — TVBox源管家 v1.8.0</code>，提示弹窗也会自动补上——想确认版本看标题栏即可。</p><p>当前发布 <code>TVBox源管家 v1.8.0.exe</code>（Win10+，Qt6）。Win7 用户请使用历史版本 v1.6.0-Win7.exe，或按文末说明自行构建。</p></blockquote>
 <hr>
 <h2 id="first">0. 第一次使用</h2>
-<ol><li>双击 <code>TVBox源管家 v&lt;版本&gt;.exe</code>（本版为 <code>TVBox源管家 v1.7.0.exe</code>；版本号是三段式 <code>主.次.修订</code>）。</li><li>点「选择…」选中<strong>仓库目录</strong>（里面应有配置文件和 <code>py/</code> 文件夹）。</li><li>配置文件一般留空即可——程序会自动识别（主窗口状态标签显示「已加载 xxx.json · 站点 N 个」即成功；窗口标题为「仓库路径 — TVBox源管家 v&lt;版本&gt;」，版本号在所有标题栏与「ℹ 关于」里都能看到）。</li><li>如果你的配置文件不是自动识别到的那一个：<strong>点「配置文件」框右侧的 ▼</strong>，下拉直接列出仓库目录里的全部候选 JSON（py.json 优先），点选即加载；也可以手动输入文件名（如 <code>12.json</code>）后回车，或点「自动识别」重试。切换仓库目录后下拉候选会自动刷新。</li></ol>
+<ol><li>双击 <code>TVBox源管家 v&lt;版本&gt;.exe</code>（本版为 <code>TVBox源管家 v1.8.0.exe</code>；版本号是三段式 <code>主.次.修订</code>）。</li><li>点「选择…」选中<strong>仓库目录</strong>（里面应有配置文件和 <code>py/</code> 文件夹）。</li><li>配置文件一般留空即可——程序会自动识别（主窗口状态标签显示「已加载 xxx.json · 站点 N 个」即成功；窗口标题为「仓库路径 — TVBox源管家 v&lt;版本&gt;」，版本号在所有标题栏与「ℹ 关于」里都能看到）。</li><li>如果你的配置文件不是自动识别到的那一个：<strong>点「配置文件」框右侧的 ▼</strong>，下拉直接列出仓库目录里的全部候选 JSON（py.json 优先），点选即加载；也可以手动输入文件名（如 <code>12.json</code>）后回车，或点「自动识别」重试。切换仓库目录后下拉候选会自动刷新。</li></ol>
 <blockquote><p>以后每次启动会自动加载上次的仓库目录，无需重复选择。</p></blockquote>
 <hr>
 <h2 id="scene-1">场景 1：注入新爬虫（.py → 配置）</h2>
@@ -208,7 +209,10 @@ tbody tr:nth-child(even){background:var(--card);}
 <p>在「检测」卡片里勾选 <code>连通性快检</code>，点「开始」→ <strong>按 type 分流</strong>探测：Spider 源抽取其 .py 里的源地址，直连（type:1）/ XML（0）/ 目录（4）源直接探测其接口地址，TCP + HTTP 双方法：</p>
 <ul><li><code>可达(tcp:443)</code>（绿）/ <code>不可达</code>（红）/ <code>不可达·疑似本机网络</code>（橙，DNS 通但连不上，多为本地网络被挡）/ 无地址可用（灰，如本地 .py 缺失）</li><li>不可达只是标记，<strong>不会自动禁用</strong>——你可以点「可达」列头把不可达排前面，再手动禁用。</li><li>⚠️ <strong>橙色「疑似本机网络」不等于源失效</strong>，详见下方 FAQ 的说明；删源前务必先在电视上实测。</li></ul>
 <p>「检测」卡片底部是<strong>一行共用控制</strong>（开始 / 暂停（继续）/ 停止）：勾哪路就跑哪路，两路可同时跑、互不干扰，可随时暂停或停止。检测期间编辑类按钮暂时锁定，「关闭」始终可用。</p>
-<h3 id="sec-6">④ 需要走代理做检测时（🌐 代理服务器）</h3>
+<h3 id="sec-6">④ 新鲜度标注（🕒 列）</h3>
+<p>主表末列「新鲜度」记录每个源在本机历次<strong>源测活</strong>的结果，按四元组（type/api/jar/ext）识别同一个源——<strong>改名不影响历史</strong>。它是<strong>只读标注，不会改动配置、更不会删除任何源</strong>。</p>
+<ul><li>四档：<code>活跃</code>（近期通过）/ <code>疑似</code>（近期失败或连续 2 次网络超时）/ <code>停滞</code>（连续真失败）/ <code>未检</code>（从未测过）。</li><li>点列头可按分数排序；过滤器选 <code>🕒 疑似/停滞</code> 可只看需要复检的源。</li><li>鼠标悬停看详情：分数、结论、依据（如「疑似本机网络（timeout）」）。</li><li>⚠️ <strong>网络超时 / DNS 失败只标「疑似本机网络」，不等于源失效</strong>；是否真失效以电视实测为准。</li><li>历史只存本机注册表（<code>fresh/history</code>），不写进你的 json 配置，不随配置合并/导出扩散。</li></ul>
+<h3 id="sec-7">⑤ 需要走代理做检测时（🌐 代理服务器）</h3>
 <p>检测卡片<strong>最底部</strong>有一行 <code>🌐 代理服务器：[输入框] [🔌 验证] [状态]</code>，「🧰 工具箱 → 网络诊断」页顶部也有同一行（<strong>两处共用同一设置</strong>，改一处另一处自动同步，关掉程序也记得）：</p>
 <ol><li>在输入框填代理地址，例如 <code>http://127.0.0.1:7890</code>（Clash/V2Ray 的 HTTP 端口）或 <code>socks5://127.0.0.1:7891</code>；<strong>留空就是直连</strong>（系统里的 <code>HTTP_PROXY</code> 环境变量不会被自动跟随，检测到只会提示你一句）。</li><li>点 <strong>🔌 验证</strong> —— 它在后台连一次 <strong>Google 首页</strong>：能打开就是「✓ 正常」，打不开就告诉你原因（超时 / 被拒 / 地址写错…）。</li><li>如果显示"<strong>直连不通 → 代理确实在起作用</strong>"，说明这个代理真的在用，最理想；</li><li>如果直连也能打开 Google，只说明代理可用，是否必须由你判断。</li><li>验证通过后，<strong>连通性快检 / 需代理筛选 / 工具箱各项 / 🩺 源测活连同 py 源自身的请求</strong>都会经这个代理出去，直接点「开始」检测即可。</li></ol>
 <blockquote><p>几点要知道的口径：</p><p>- 走代理时<strong>不再做 TCP 直连</strong>（TCP 绕不过代理），连通性快检只看经代理的 HTTP 是否 2xx/3xx； - 源测速走代理后<strong>没有 TCP 兜底</strong>，数值就是经代理的 HTTP 延迟； - 网络诊断经代理时<strong>本机 DNS 不参与</strong>（域名交给代理解析），所以「IP」列为空、结论会写明"经代理"； - 若代理填的是 <strong><code>socks5://</code></strong>：工具自身的检测全都没问题（内置 SOCKS5，免装依赖），但 <strong>🩺 源测活</strong>用的是 py 源自己的 <code>requests</code>，走 SOCKS5 需要 <code>PySocks</code>——没有它时结果里会 明确提示"仅供参考"，<strong>不会假装是死源</strong>。想测得准就用代理软件的 <strong>HTTP 端口</strong> （Clash 的 <code>127.0.0.1:7890</code> 是混合端口，直接填它即可）。</p></blockquote>
@@ -223,7 +227,7 @@ tbody tr:nth-child(even){background:var(--card);}
 <hr>
 <h2 id="scene-6">场景 6：查重 / 去重</h2>
 <ul><li>表格里<strong>右键任意行 → <code>🔍 查重</code></strong> 查看重复报告；主窗口顶部工具栏的 <strong><code>♻ 去重</code></strong>（与 <code>⚙ 管理站点</code> 同排）一键清理重复项（保留首个，不删 .py）。</li></ul>
-<h3 id="sec-7">判重口径（重要）</h3>
+<h3 id="sec-8">判重口径（重要）</h3>
 <p><strong>不是「name 相同」就算重复，也不是「api 相同」就算重复。</strong> 真正的重复只认下面两条：</p>
 <div class="tw"><table><thead><tr><th>判定</th><th>含义</th><th>处理</th></tr></thead><tbody><tr><td><strong><code>key</code> 重复</strong></td><td>key 是配置主标识，必须唯一 → 结构性冲突</td><td>去重时删后者</td></tr><tr><td><strong><code>(type + api + jar + ext)</code> 四元组全同</strong></td><td>功能上就是同一个站点（重复登记）</td><td>去重时删后者</td></tr></tbody></table></div>
 <p>反过来，<strong>以下情况不算重复</strong>（属合法配置，查重 / 去重 / 合并都不会碰）：</p>
@@ -264,7 +268,7 @@ tbody tr:nth-child(even){background:var(--card);}
 <p><strong>Q：检测会很慢吗？</strong> 文件存在性检测秒级；成人检测取决于 .py 数量和大小（一般几秒~十几秒）；URL 检测最慢（每站要联网探测），建议需要时再手动开始，可暂停。</p>
 <p><strong>Q：会不会执行我的爬虫代码？</strong> 不会。所有 .py 都只当文本读取，程序从不执行任何爬虫代码。</p>
 <p><strong>Q：界面怎么自动变深色了？</strong> 程序<strong>跟随系统深浅色</strong>：在 Windows 10/11 开启深色主题后启动即为深色界面，切回浅色再启动即恢复，无需任何手动设置。 （注：Win7 版用的是 Qt5 渲染，只跟随系统主题，不支持跟随深浅色切换。）</p>
-<p><strong>Q：标题栏里的「v1.7.0」是什么？</strong> <strong>版本号</strong>，格式为语义化三段式 <code>主.次.修订</code>。所有窗体（主窗口、各对话框、提示弹窗）标题栏都带这个后缀，一眼就能确认手上是哪一版。</p>
+<p><strong>Q：标题栏里的「v1.8.0」是什么？</strong> <strong>版本号</strong>，格式为语义化三段式 <code>主.次.修订</code>。所有窗体（主窗口、各对话框、提示弹窗）标题栏都带这个后缀，一眼就能确认手上是哪一版。</p>
 <p><strong>Q：「🧹 剔除失效源」会不会误删我的好源？</strong> 不会。它只认两类<strong>明确失效</strong>信号：① 连通性快检判为「不可达」；②「资源」列显示「缺失」。<strong>从没检测过的站点一律不算失效</strong>——如果还没跑过测活 / 连通性快检，这个动作等于什么都不做。默认动作是「<strong>禁用</strong>」（随时可用「启用选中」恢复），要真删得在确认框里显式选「删除」，而且只摘配置项、<strong>不删 .py</strong>。</p>
 <p><strong>Q：合并导入会不会覆盖我现有的 .py？</strong> 不会默认覆盖。目标里已有同名文件时：内容相同 → 直接跳过；<strong>内容不同 → 默认改名</strong>（<code>x.py</code> → <code>x_2.py</code>）并把所有指向它的引用（api / jar / 文件内 import / ext 路径）同步改到新名。只有你在逐文件确认框里主动选「覆盖」，才会先备份（<code>backups/companions/</code>）再覆盖。</p>
 <p><strong>Q：Win7 上提示"缺少 xxx.dll"怎么办？</strong> 请用带 <strong><code>-Win7</code> 后缀</strong>的历史版本（<code>TVBox源管家 v1.6.0-Win7.exe</code>）；本版只发布通用版，Win7 版需按文末说明自行构建。 主程序（Qt6 版，文件名不带后缀）依赖 Python 3.13 / Qt6 的运行库，这两者都要求 Win8 以上，不是打包漏文件。Win7 版走的是 Python 3.9 + Qt5 那一套，才真正支持 Win7；另外确保系统装过 <strong>VC++ 运行库（2015-2019）</strong>。</p>
@@ -278,8 +282,8 @@ tbody tr:nth-child(even){background:var(--card);}
 &lt;py39&gt; build_win7.py
 
 # 产出：TVBox源管家 v&lt;版本&gt;-Win7.exe（与 Win10+ 版并存，互不覆盖）
-# 通用版产出：TVBox源管家 v1.7.0.exe；Win7 版需在 Python 3.9 + PySide2 环境单独构建</code></pre>
-<blockquote><p><strong>关于版本号</strong>：本版起改用<strong>语义化三段式</strong> <code>主版本.次版本.修订号</code>（如 <code>1.7.0</code>），两条流水线识别到该格式直接放行、不再核对日期。 旧「日期 + 时间」<code>YYMMDDHHMM</code> 格式<strong>仍然支持</strong>（此时强制前 6 位等于今天）；节日特别版这类标记串（如 <code>"2026 国庆特别版"</code>）会被识别为非标准版本号， 打印「⚠️ 非标准版本号（节日特别版），跳过日期核对」并继续。切换版本风格只需改 <code>APP_VERSION</code> 一处，其余无需回滚。</p></blockquote>
+# 通用版产出：TVBox源管家 v1.8.0.exe；Win7 版需在 Python 3.9 + PySide2 环境单独构建</code></pre>
+<blockquote><p><strong>关于版本号</strong>：本版起改用<strong>语义化三段式</strong> <code>主版本.次版本.修订号</code>（如 <code>1.8.0</code>），两条流水线识别到该格式直接放行、不再核对日期。 旧「日期 + 时间」<code>YYMMDDHHMM</code> 格式<strong>仍然支持</strong>（此时强制前 6 位等于今天）；节日特别版这类标记串（如 <code>"2026 国庆特别版"</code>）会被识别为非标准版本号， 打印「⚠️ 非标准版本号（节日特别版），跳过日期核对」并继续。切换版本风格只需改 <code>APP_VERSION</code> 一处，其余无需回滚。</p></blockquote>
 <p>两条构建流水线的关系：</p>
 <div class="tw"><table><thead><tr><th>脚本</th><th>解释器 / Qt</th><th>产物</th></tr></thead><tbody><tr><td><code>build.py</code></td><td>3.13 / PySide6</td><td><code>TVBox源管家 v&lt;版本&gt;.exe</code></td></tr><tr><td><code>build_win7.py</code></td><td>3.9  / PySide2</td><td><code>TVBox源管家 v&lt;版本&gt;-Win7.exe</code></td></tr></tbody></table></div>
 <blockquote><p>两条流水线产出的是<strong>同一份 <code>injector.py</code></strong>（内含 Qt 绑定兼容层），功能完全一致；Win7 版用 Qt5 渲染， 不能跟随系统深浅色切换（详见文末 FAQ）。</p></blockquote>
@@ -287,7 +291,7 @@ tbody tr:nth-child(even){background:var(--card);}
 <h2 id="backup">备份文件一览</h2>
 <div class="tw"><table><thead><tr><th>位置</th><th>内容</th></tr></thead><tbody><tr><td><code>py.json.bak.&lt;时间戳&gt;</code></td><td>每次写配置前的完整备份</td></tr><tr><td><code>backups/&lt;配置名&gt;.&lt;时间戳&gt;.bak</code></td><td>每次写盘的轮转备份（自动只留最近 10 份）</td></tr><tr><td><code>backups/companions/</code></td><td>合并导入时「覆盖」同名配套文件前的备份</td></tr><tr><td><code>py_trash/&lt;名&gt;.&lt;时间戳&gt;.bak</code></td><td>删除 .py 前的备份</td></tr><tr><td><code>TVBox源管家 v&lt;版本&gt;.exe</code></td><td>主程序（Win10+），文件名自带版本（旧版本文件天然留存即备份）</td></tr><tr><td><code>TVBox源管家 v&lt;版本&gt;-Win7.exe</code></td><td>主程序（Windows 7 专用，Qt5 构建）</td></tr></tbody></table></div>
 <hr>
-<h2 id="sec-8">网页版（带书签目录）</h2>
+<h2 id="sec-9">网页版（带书签目录）</h2>
 <p>本文件会由构建流水线自动渲染成 <strong><code>使用方法.html</code></strong>（单文件、零外链、可离线双击打开）： 左侧固定侧边栏就是全书签目录，点标题直接跳转、滚动时自动高亮当前章节；窄屏自动折叠成 抽屉（左上角 ☰）。深浅色跟随系统。</p>
 <p>手动重新生成：<code>python _local/tools/md2html.py</code>（源文件改了就跑一次；<code>--check</code> 只做校验不写盘）。该脚本位于本地开发目录 <code>_local/</code>，不随仓库发布；仓库中已有生成好的 <code>docs/使用方法.html</code> 可直接使用。</p>
 </main>

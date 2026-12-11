@@ -22,12 +22,13 @@ import os
 import re
 import sys
 import json
+import time
 from datetime import datetime
 
 # 版本号：常规写作「发布日期+时间」YYMMDDHHMM（build.py 会核对日期部分=今天）；
 # 临时节假日版可直接写标记串（如“2026 国庆特别版”），build.py 检测到非 10 位数字
 # 会自动跳过日期核对并给出提示。恢复常规发版时改回 YYMMDDHHMM 即可。
-APP_VERSION = "1.7.0"        # 语义化三段式版本（major.minor.patch；exe 名「TVBox源管家 v<版本>.exe」）
+APP_VERSION = "1.8.0"        # 语义化三段式版本（major.minor.patch；exe 名「TVBox源管家 v<版本>.exe」）
                              # 历史：2026-10-10 之前用 YYMMDDHHMM 时间戳，本版起统一为三段式。
 APP_NAME = "TVBox源管家"             # 应用名（窗口标题基础名；版本号移入「关于」）
 APP_TITLE = APP_NAME            # 主窗口标题基础名（实际标题 = 仓库路径 — TVBox源管家）
@@ -128,6 +129,7 @@ globals().update({n: getattr(_core, n) for n in dir(_core)
 #   pyinj_playlist : TXT ↔ M3U 直播源列表互转
 #   pyinj_report   : 汇总测速/诊断/分类/JAR 的诊断报告导出（MD/CSV）
 #   pyinj_proxy    : 自定义代理服务器（解析/验证/隧道；全链路网络请求统一出口）
+#   pyinj_freshness: 源新鲜度标注（自检历史 + 评分；只标注，不改配置）
 # ----------------------------------------------------------------------------
 import pyinj_sections  # noqa: F401
 import pyinj_kw        # noqa: F401
@@ -139,6 +141,7 @@ import pyinj_report    # noqa: F401
 import pyinj_proxy     # noqa: F401
 import pyinj_upload    # noqa: F401
 import pyinj_capability  # noqa: F401
+import pyinj_freshness  # noqa: F401
 
 
 
@@ -1606,8 +1609,12 @@ def run_gui():
                     self.restoreGeometry(_geo)
             except Exception:
                 pass
+            # 新鲜度历史（QSettings 注册表持久化；按 repo+cfg 隔离，只标注不改配置）
+            self._fresh_store = self._load_fresh_store()
+            self._fresh_bucket = pyinj_freshness.load_all(
+                self._fresh_store, self.repo_dir, self.cfg_file)
             # key 不在表格中显示（key 不可编辑且占位），双击行内任意列（api 列除外）即可编辑
-            self._base_headers = ["name", "api", "类型", "筛选/快搜/搜", "成人", "短剧", "直播", "可达", "禁用", "资源"]
+            self._base_headers = ["name", "api", "类型", "筛选/快搜/搜", "成人", "短剧", "直播", "可达", "禁用", "资源", "新鲜度"]
             self.removed_keys = set()
             # 删除时用户勾选了「同时删除 .py」的 key；未勾选的只删配置项、保留 .py
             self.removed_del_py = set()
@@ -1622,6 +1629,29 @@ def run_gui():
             # 打开界面即保持平静：按钮可用、进度条空置、成人/可达列显示「未检测」。
             # 仅「.py 存在性检测」自动后台运行（只读、快速），异常在「文件」列标示。
             self._start_file_check()
+
+        # ---- 新鲜度历史持久化（QSettings，只标注不改配置）----
+        def _load_fresh_store(self):
+            try:
+                raw = QSettings("PyInjector", "PyInjector").value("fresh/history", "")
+                obj = json.loads(raw) if raw else {}
+                return obj if isinstance(obj, dict) else {}
+            except Exception:
+                return {}
+
+        def _save_fresh_store(self):
+            try:
+                pyinj_freshness.prune_store(self._fresh_store)
+                QSettings("PyInjector", "PyInjector").setValue(
+                    "fresh/history", json.dumps(self._fresh_store, ensure_ascii=False))
+            except Exception:
+                pass
+
+        def _fresh_of(self, e):
+            """返回 (level, score, reason)；无记录 → 未检。"""
+            return pyinj_freshness.score_of(
+                self._fresh_bucket.get(pyinj_freshness.fingerprint(e)),
+                now=time.time())
 
         # ---- .py 存在性检测（打开界面即自动后台运行，只读）----
         def _start_file_check(self):
@@ -2353,7 +2383,7 @@ def run_gui():
             self.type_filter = QComboBox()
             self.type_filter.addItems([
                 "全部类型", "直连 CMS (1)", "Spider (3)", "XML (0)", "目录型 (4)",
-                "🔞 仅成人", "⚠️ 仅需代理", "⛔ 仅失效源",
+                "🔞 仅成人", "⚠️ 仅需代理", "⛔ 仅失效源", "🕒 疑似/停滞",
             ])
             self.type_filter.setToolTip(
                 "过滤表格：按接口类型 0=XML / 1=JSON直连(CMS) / 3=Spider(含 .py/.js/.jar/csp_) / 4=目录型；"
@@ -2364,7 +2394,7 @@ def run_gui():
             # 过滤规则表：下标 -> ("type", t) / ("adult",) / ("proxy",) / ("dead",)，None=全部
             self._filter_spec = [None,
                                  ("type", 1), ("type", 3), ("type", 0), ("type", 4),
-                                 ("adult",), ("proxy",), ("dead",)]
+                                 ("adult",), ("proxy",), ("dead",), ("fresh可疑",)]
             self._type_filter = None
             sh.addWidget(self.type_filter)
             self.search_edit = QLineEdit()
@@ -2380,7 +2410,7 @@ def run_gui():
             sh.addWidget(self.lbl_count)
             root.addLayout(sh)
 
-            self.table = QTableWidget(0, 10)
+            self.table = QTableWidget(0, 11)
             self.table.setHorizontalHeaderLabels(list(self._base_headers))
             self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
             self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -2877,6 +2907,12 @@ def run_gui():
                                                getattr(self, "file_map", None))["keys"])
                     self._shown = [e for e in self._shown
                                    if str(e.get("key", "")) in _dk]
+                elif kind == "fresh可疑":
+                    # 仅看新鲜度标记为「疑似 / 停滞」的（历史自检，只读标注）
+                    self._shown = [e for e in self._shown
+                                   if self._fresh_of(e)[0] in (
+                                       pyinj_freshness.LEVEL_SUSPECT,
+                                       pyinj_freshness.LEVEL_STALE)]
             # 应用点击表头排序（保持搜索过滤后的结果再排序）
             if self._sort_col >= 0:                self._shown.sort(
                     key=lambda e, c=self._sort_col: self._sort_key(e, c),
@@ -3018,6 +3054,21 @@ def run_gui():
                         file_item = QTableWidgetItem("正常")
                         file_item.setForeground(QColor(20, 120, 40))
                 self.table.setItem(r, 9, file_item)
+                # 第 10 列：新鲜度（历史自检标注，只读；只标注不改配置）
+                lvl, sc, why = self._fresh_of(e)
+                fresh_item = QTableWidgetItem("%s %d" % (lvl, sc) if lvl != pyinj_freshness.LEVEL_NONE else lvl)
+                _rgb = {
+                    pyinj_freshness.LEVEL_ACTIVE: (20, 120, 40),
+                    pyinj_freshness.LEVEL_SUSPECT: (190, 110, 0),
+                    pyinj_freshness.LEVEL_STALE: (200, 30, 30),
+                }.get(lvl, (110, 110, 110))
+                fresh_item.setForeground(QColor(_rgb[0], _rgb[1], _rgb[2]))
+                fresh_item.setToolTip(
+                    "新鲜度 %s（%d 分）· %s\n"
+                    "来源：本机历次源测活记录，仅标注，不改动配置。\n"
+                    "网络超时/ DNS 失败只标「疑似本机网络」，不等于源失效。"
+                    % (lvl, sc, why))
+                self.table.setItem(r, 10, fresh_item)
             # 恢复刷新前的选中（同一组 key 的新位置；整组多选一并恢复）。
             # 注意：不能用 setCurrentCell 设当前行——它会清掉多选；改用 Current 标志。
             if sel_keys:
@@ -3196,6 +3247,10 @@ def run_gui():
                 if st is None:
                     return 3                              # 检测中/未检测（排最后）
                 return {"missing": 0, "relocated": 1, "normal": 2, "remote": 2}.get(st, 2)
+            if col == 10:
+                # 新鲜度：未检 0 / 停滞 1 / 疑似 2 / 活跃 3（点列头默认降序 → 活跃在前）
+                _, sc, _ = self._fresh_of(e)
+                return sc
             return 0
 
         def _update_header_arrows(self):
@@ -5591,6 +5646,19 @@ def run_gui():
         def _on_item(self, key, name, res, is_py):
             self.results[key] = res
             self.is_py_map[key] = bool(is_py)
+            # 新鲜度历史：每个测活结果记一条（只标注，不改配置）
+            # items 元素为 (key, name, entry, api, ext)；历史桶挂在父窗口 ConfigDialog
+            try:
+                _p = self.parent()
+                _bucket = getattr(_p, "_fresh_bucket", None)
+                _e = next((t[2] for t in self.items if str(t[0]) == str(key)), None)
+                if _bucket is not None and _e is not None:
+                    _lvl, _verdict = source_verdict(res)
+                    _kind = str(res.get("kind") or "") if _lvl != "ok" else ""
+                    pyinj_freshness.record_check(
+                        _bucket, _e, _lvl == "ok", kind=_kind)
+            except Exception:
+                pass
             r = self._row_of_key(key)
             if r >= 0:
                 lvl, verdict = source_verdict(res)
@@ -5622,6 +5690,14 @@ def run_gui():
             # （部分测活时 max 是子集大小，用当前 max 而不是全部行数）
             try:
                 self.prog.setValue(self.prog.maximum())
+            except Exception:
+                pass
+            # 新鲜度历史落盘 + 刷新父窗口主表（标注列）
+            try:
+                _p = self.parent()
+                if _p is not None and hasattr(_p, "_save_fresh_store"):
+                    _p._save_fresh_store()
+                    _p._refresh_table()
             except Exception:
                 pass
             self._update_sel_btn()
@@ -5687,6 +5763,14 @@ def run_gui():
                 self._worker.stop()
             try:
                 self.proxy_ctl.teardown()      # 退订代理变更通知
+            except Exception:
+                pass
+            # 中途关窗也把已测出的新鲜度历史落盘
+            try:
+                _p = self.parent()
+                if _p is not None and hasattr(_p, "_save_fresh_store"):
+                    _p._save_fresh_store()
+                    _p._refresh_table()
             except Exception:
                 pass
             try:
@@ -5892,7 +5976,9 @@ def run_gui():
                 "不改动你的配置（上传页只读本机文件、只往设备写入）。"
                 "<br><b>与主窗口的区别：</b>这里出<b>明细表</b>，供逐项查原因；"
                 "主窗口的勾选项做<b>批量快检</b>，结果直接写回表格列。"
-                "「网络诊断」＝「🔎需代理筛选」的详查版；「源测速」＝「连通性快检」的加测延迟版。")
+                "「网络诊断」＝「🔎需代理筛选」的详查版；「源测速」＝「连通性快检」的加测延迟版。"
+                "<br>主表「新鲜度」列来自历次源测活记录（存本机注册表），<b>只标注不改动配置</b>；"
+                "网络超时只标疑似本机网络，不等于源失效。")
             tip.setTextFormat(Qt.RichText)
             tip.setWordWrap(True)
             root.addWidget(tip)

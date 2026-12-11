@@ -48,6 +48,8 @@ a = Analysis(
         'pyinj_upload',
         # 源能力卡：六阶段结果模型、标签与旧测活结果降级
         'pyinj_capability',
+        # 源新鲜度标注：自检历史 + 评分；只标注不改配置
+        'pyinj_freshness',
     ],
     hookspath=[],
     hooksconfig={},
