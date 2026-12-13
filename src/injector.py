@@ -28,7 +28,7 @@ from datetime import datetime
 # 版本号：常规写作「发布日期+时间」YYMMDDHHMM（build.py 会核对日期部分=今天）；
 # 临时节假日版可直接写标记串（如“2026 国庆特别版”），build.py 检测到非 10 位数字
 # 会自动跳过日期核对并给出提示。恢复常规发版时改回 YYMMDDHHMM 即可。
-APP_VERSION = "1.8.0"        # 语义化三段式版本（major.minor.patch；exe 名「TVBox源管家 v<版本>.exe」）
+APP_VERSION = "1.9.0"        # 语义化三段式版本（major.minor.patch；exe 名「TVBox源管家 v<版本>.exe」）
                              # 历史：2026-10-10 之前用 YYMMDDHHMM 时间戳，本版起统一为三段式。
 APP_NAME = "TVBox源管家"             # 应用名（窗口标题基础名；版本号移入「关于」）
 APP_TITLE = APP_NAME            # 主窗口标题基础名（实际标题 = 仓库路径 — TVBox源管家）
@@ -200,6 +200,40 @@ def run_gui():
                                     Slot, QItemSelectionModel,
                                     QTimer, QSettings, QEvent, QUrl)
         QT_BINDING = "PySide2"
+
+    # ---- 对话框几何记忆（T0 止血：每个弹窗记住大小/位置，不再每次手拖）----
+    # 键名 `dlg/geo/<key>`；默认尺寸按屏幕可用区裁剪，保证小屏也能完整显示。
+    # 与 main/geometry、cfg/geometry 并列，互不干扰（后者沿用历史键，测试与用户设置不丢）。
+    def _restore_dlg_geo(win, key, default_w, default_h):
+        try:
+            st = QSettings("PyInjector", "PyInjector")
+            geo = st.value("dlg/geo/%s" % key)
+            if geo is not None and win.restoreGeometry(geo):
+                pass
+            else:
+                raise ValueError("no saved geometry")
+        except Exception:
+            try:
+                scr = QApplication.primaryScreen()
+                avail = scr.availableGeometry() if scr is not None else None
+                w = min(default_w, avail.width() - 60) if avail else default_w
+                h = min(default_h, avail.height() - 60) if avail else default_h
+                win.resize(max(480, int(w)), max(360, int(h)))
+            except Exception:
+                win.resize(default_w, default_h)
+        # 关闭即落盘：finished 在 accept/reject/close 三种路径都会发出。
+        # 接不上（如测试 mock 无此信号）则静默跳过，不影响功能。
+        try:
+            win.finished.connect(lambda _r=None, _w=win, _k=key: _save_dlg_geo(_w, _k))
+        except Exception:
+            pass
+
+    def _save_dlg_geo(win, key):
+        try:
+            QSettings("PyInjector", "PyInjector").setValue(
+                "dlg/geo/%s" % key, win.saveGeometry())
+        except Exception:
+            pass
 
     def _app_exec(app):
         """启动事件循环：Qt6/Qt5 都通过 app.exec() 退出；
@@ -1621,7 +1655,7 @@ def run_gui():
             self.modified = {}  # key -> {field: value}
             self.changed = False
             self.setWindowTitle(tagged_title("查看 / 修改 / 删除配置"))
-            self.resize(760, 500)
+            self.resize(1080, 700)   # 默认放大：11 列 + 两行按钮，760×500 必然要手拖
             self._build()
             self._refresh_table()
             # 注意：成人 / URL 检测不自动开始——两路各自带「开始/暂停/停止」按钮，
@@ -2628,22 +2662,21 @@ def run_gui():
             # ---- 第 2 行：检测工具 + 导出 ----
             # ⚠️ 命名/提示设计（2026-10-21 用户反馈：源测活 vs 需代理筛选 让人搞不清）：
             #   下面两个都是**独立工具**，各自弹自己的窗口，与上方「后台检测」勾选项无关。
-            tools = [("🩺 源测活", self.probe_config, None),
+            tools = [("🩺 源能力卡", self.probe_config, None),
                      ("🔎 需代理筛选", self.scan_proxy_sites, None),
                      ("🧰 工具箱", self.open_toolbox, None),
                      ("⇅ 排序写回配置", self.write_sorted_order, None),
-                     ("📤 导出干净配置", self.export_config, None),
-                     ("🔀 智能分流导出", self.split_export, None)]
+                     ("📤 导出配置", self.choose_export_mode, None)]
             for i, (txt, fn, accent) in enumerate(tools):
                 b = _mk_btn(txt, fn, accent)
-                if txt == "🩺 源测活":
+                if txt == "🩺 源能力卡":
                     b.setToolTip(
                         "**模拟影视仓真正加载这个源**，加载不出分类栏 = 死源。\n"
                         "覆盖：type:1 直连（HTTP 取分类）、type:3 本地 .py（子进程隔离跑）。\n"
                         "结果独立成表，不写回主表。\n"
-                        "⚠️ 与工具箱「源测速」的区别：\n"
+                        "⚠️ 与工具箱「检测中心·源测速」的区别：\n"
                         "   · 源测速 = 测延迟与下载，判「快不快、能不能下」；\n"
-                        "   · 源测活 = 真加载一次，判「影视仓还认不认这个源」。")
+                        "   · 源能力卡 = 真加载一次，判「影视仓还认不认这个源」。")
                 elif txt == "🔎 需代理筛选":
                     b.setToolTip(
                         "**找出需要代理才能访问的站点**，结果标记到表格「需代理」列，供筛选。\n"
@@ -2651,7 +2684,9 @@ def run_gui():
                         "但这里只出标记、不出明细表。\n"
                         "⚠️ 要细看 DNS、IP、耗时与具体结论 → 去工具箱「网络诊断」。")
                 elif txt == "🧰 工具箱":
-                    b.setToolTip("分类识别 / JAR 检查 / 源测速 / 网络诊断 / 上传到电视 / 分区管理 等。")
+                    b.setToolTip("分类识别 / JAR 检查 / 检测中心（测速·网络诊断）/ 上传到电视 / 分区管理 等。")
+                elif txt == "📤 导出配置":
+                    b.setToolTip("两种导出：① 自定义勾选导出单份配置；② 按成人标记一键分流纯净版+完整版。")
                 grid.addWidget(b, 1, i)
 
             # grid 左侧弹性 + 右下角主操作/关闭
@@ -4001,6 +4036,27 @@ def run_gui():
             QMessageBox.information(self, "完成", msg)
             self.accept()
 
+        # ---- 导出统一入口（T1-b：两个导出合并为一个按钮）----
+        def choose_export_mode(self):
+            """一个「导出配置」入口，先选模式再进对应的既有流程。
+            两种底层 dialog 保持独立（输出语义不同：单份勾选 vs 双份按成人分流），
+            仅在入口层收敛，避免功能重复堆叠又不动摇已验证的导出逻辑。"""
+            if not self.raw:
+                QMessageBox.information(self, "提示", "尚未成功加载配置。")
+                return
+            modes = ["自定义勾选导出（单份）", "按成人分流导出（纯净版 + 完整版）"]
+            try:
+                item, ok = QInputDialog.getItem(
+                    self, "导出配置", "选择导出方式：", modes, 0, False)
+            except Exception:
+                item, ok = "", False
+            if not ok or not item:
+                return
+            if item == modes[1]:
+                self.split_export()
+            else:
+                self.export_config()
+
         # ---- 导出干净配置（按勾选/过滤条件另存为新配置文件）----
         def export_config(self):
             """把当前配置里勾选保留的站点导出成一份新的配置文件。
@@ -4100,7 +4156,7 @@ def run_gui():
                     "当前配置里没有可探测的源（需为 type:1 直连 / type:3 本地 .py / "
                     "type:0·4 且 http 的站点）。")
                 return
-            _ProbeDialog(self, items).exec()
+            _ProbeDialog(self.parent(), items, cfg_dialog=self).exec()
 
         # ---- 工具箱：分类识别 / JAR 检查 / 测速 / 网络诊断 / 直播表转换 / 诊断报告 ----
         def open_toolbox(self):
@@ -4174,7 +4230,7 @@ def run_gui():
             self.detect = detect or {}
             self.out_path = ""
             self.setWindowTitle(tagged_title("📤 导出干净配置"))
-            self.resize(900, 580)
+            _restore_dlg_geo(self, "export", 900, 580)
             self._build()
 
         def _build(self):
@@ -4352,7 +4408,7 @@ def run_gui():
             self.entries = [dict(e) for e in (entries or [])]
             self.adult_keys = set(adult_keys or [])
             self.setWindowTitle(tagged_title("🔀 智能分流导出（纯净版 / 完整版）"))
-            self.resize(880, 600)
+            _restore_dlg_geo(self, "split_export", 880, 600)
             self._build()
 
         def _build(self):
@@ -4535,7 +4591,7 @@ def run_gui():
             self.stats = {}
             self.file_stats = {}
             self.setWindowTitle(tagged_title("🔀 合并导入"))
-            self.resize(980, 640)
+            _restore_dlg_geo(self, "merge", 980, 640)
             self._build()
 
         def _build(self):
@@ -4860,7 +4916,7 @@ def run_gui():
             self.base_text = base_text
             self.sections = sections
             self.setWindowTitle(tagged_title("选择要导入的直播源 / 解析源"))
-            self.resize(900, 560)
+            _restore_dlg_geo(self, "lives", 900, 560)
             self._build()
 
         def _build(self):
@@ -4961,7 +5017,7 @@ def run_gui():
             self.plan = plan or {}
             self.decisions = {}
             self.setWindowTitle(tagged_title("⚠️ 配套文件同名冲突"))
-            self.resize(900, 480)
+            _restore_dlg_geo(self, "file_conflict", 900, 480)
             self._build()
 
         def _build(self):
@@ -5089,19 +5145,22 @@ def run_gui():
         P_NAME, P_VERDICT, P_CLASSES, P_TABS, P_VIDEOS, P_NOTE, P_CAP = (
             0, 1, 2, 3, 4, 5, 6)
 
-        def __init__(self, parent, items):
+        def __init__(self, parent, items, cfg_dialog=None):
+            # T0 解除三层嵌套：parent 传主窗口（App），cfg_dialog 显式持有原 ConfigDialog
+            # 的引用（表格操作 / 新鲜度落盘仍走它），两者分离，弹窗不再叠在 ConfigDialog 上。
             super().__init__(parent)
+            self._cfg = cfg_dialog if cfg_dialog is not None else parent
             self.items = items               # [(key, name, entry, api, ext), ...]
             self.results = {}                # key -> 结果 dict
             self.is_py_map = {}              # key -> 本次是否走了 .py 子进程
             self._row_level = {}             # 站点 key -> ok/bad/err/none（按 key 存，排序后行号会变）
             self._worker = None
             self._closed = False
-            self.base_dir = getattr(parent, "base_dir", None)
+            self.base_dir = getattr(self._cfg, "base_dir", None)
             self._key2idx = dict((it[0], i) for i, it in enumerate(items))  # key -> items 下标
             self._sort_col, self._sort_asc = -1, True
             self.setWindowTitle(tagged_title("🩺 源能力卡（测活）"))
-            self.resize(1120, 650)
+            _restore_dlg_geo(self, "probe", 1400, 820)
             root = QVBoxLayout(self)
 
             tip = QLabel(
@@ -5396,7 +5455,7 @@ def run_gui():
             if it is None:
                 return
             key, name, entry, api, ext = it
-            _parent = self.parent()
+            _parent = self._cfg
             _repo = getattr(_parent, "repo_dir", None) or self.base_dir
             tgt = open_target_of(entry, self.base_dir, _repo)
             kind = tgt["kind"]
@@ -5415,7 +5474,7 @@ def run_gui():
 
         def _is_disabled(self, key):
             """该站点在配置里是否已被注释禁用。"""
-            p = self.parent()
+            p = self._cfg
             try:
                 r = p._row_of_key(key)
                 if r >= 0 and r < len(p._shown):
@@ -5426,7 +5485,7 @@ def run_gui():
 
         def _act_in_parent(self, key, fn_name):
             """把操作转交给「管理站点」对话框：它才知道怎么改配置 / 删站点。"""
-            p = self.parent()
+            p = self._cfg
             if p is None:
                 return
             try:
@@ -5456,7 +5515,7 @@ def run_gui():
             keys = self._selected_keys()
             if not keys:
                 return
-            p = self.parent()
+            p = self._cfg
             if p is None or not hasattr(p, "del_row"):
                 return
             ptable = getattr(p, "table", None)
@@ -5508,7 +5567,7 @@ def run_gui():
                     self.table.selectRow(row)
                 except Exception:
                     pass
-            _parent = self.parent()
+            _parent = self._cfg
             _repo = getattr(_parent, "repo_dir", None) or self.base_dir
             tgt = open_target_of(entry, self.base_dir, _repo)
             menu = QMenu(self)
@@ -5649,7 +5708,7 @@ def run_gui():
             # 新鲜度历史：每个测活结果记一条（只标注，不改配置）
             # items 元素为 (key, name, entry, api, ext)；历史桶挂在父窗口 ConfigDialog
             try:
-                _p = self.parent()
+                _p = self._cfg
                 _bucket = getattr(_p, "_fresh_bucket", None)
                 _e = next((t[2] for t in self.items if str(t[0]) == str(key)), None)
                 if _bucket is not None and _e is not None:
@@ -5694,7 +5753,7 @@ def run_gui():
                 pass
             # 新鲜度历史落盘 + 刷新父窗口主表（标注列）
             try:
-                _p = self.parent()
+                _p = self._cfg
                 if _p is not None and hasattr(_p, "_save_fresh_store"):
                     _p._save_fresh_store()
                     _p._refresh_table()
@@ -5767,7 +5826,7 @@ def run_gui():
                 pass
             # 中途关窗也把已测出的新鲜度历史落盘
             try:
-                _p = self.parent()
+                _p = self._cfg
                 if _p is not None and hasattr(_p, "_save_fresh_store"):
                     _p._save_fresh_store()
                     _p._refresh_table()
@@ -5955,7 +6014,7 @@ def run_gui():
             self.cfg_file = getattr(parent, "cfg_file", None) or CONFIG_NAME
             self.title = "🧰 工具箱"
             self.setWindowTitle(tagged_title(self.title))
-            self.resize(900, 600)
+            _restore_dlg_geo(self, "toolbox", 1080, 700)
             self._busy = False
             self._worker = None
             self._closed = False
@@ -5971,7 +6030,7 @@ def run_gui():
 
             root = QVBoxLayout(self)
             tip = QLabel(
-                "把「分类识别 / JAR 检查 / 源测速 / 网络诊断 / 直播表转换 / 诊断报告 / "
+                "把「分类识别 / JAR 检查 / 检测中心（测速·网络诊断）/ 直播表转换 / 诊断报告 / "
                 "上传到电视/盒子 / 分区管理」集中在这里。除「分区管理」外均为<b>只读检测</b>，"
                 "不改动你的配置（上传页只读本机文件、只往设备写入）。"
                 "<br><b>与主窗口的区别：</b>这里出<b>明细表</b>，供逐项查原因；"
@@ -5990,8 +6049,10 @@ def run_gui():
             #   · 「网络诊断」是本工具箱的详查版（DNS/耗时/需代理）；
             #     主窗口那个只产出「需代理」标记，已改叫「需代理筛选」，不再叫「网络体检」。
             #   · 「JAR 检查」不用「体检」——「体检」只留给源级检查。
+            # T1-a：源测速 / 网络诊断合并为「检测中心」一页，页内子模式切换。
+            # 两者判据同源（测速=连通性+延迟，诊断=DNS/IP/代理），不再占两个顶层页。
             self.page.addItems([
-                "分类识别", "JAR 检查", "源测速", "网络诊断",
+                "分类识别", "JAR 检查", "检测中心（测速 / 网络诊断）",
                 "直播表转换（TXT ↔ M3U）", "诊断报告导出",
                 "上传到电视/盒子（ADB）", "分区管理",
             ])
@@ -6001,14 +6062,29 @@ def run_gui():
 
             # 各功能页容器（QWidget + 显隐切换）
             self.pages = {}
-            for name in ("cat", "jar", "speed", "net", "plist", "report", "push", "sect"):
+            for name in ("cat", "jar", "detect", "plist", "report", "push", "sect"):
                 w = QWidget()
                 self.pages[name] = w
                 root.addWidget(w, 1)
             self._build_cat(self.pages["cat"])
             self._build_jar(self.pages["jar"])
-            self._build_speed(self.pages["speed"])
-            self._build_net(self.pages["net"])
+            # 检测中心：子模式切换（两个子页各自保留表格/方法，测试与逻辑零改动）
+            dv = QVBoxLayout(self.pages["detect"])
+            dh = QHBoxLayout()
+            dh.addWidget(QLabel("检测模式："))
+            self.detect_mode = QComboBox()
+            self.detect_mode.addItems(["源测速（延迟 + 下载）", "网络诊断（DNS / 需代理）"])
+            self.detect_mode.currentIndexChanged.connect(self._switch_detect_mode)
+            dh.addWidget(self.detect_mode, 1)
+            dv.addLayout(dh)
+            self.detect_sub = {}
+            for _k in ("speed", "net"):
+                _w = QWidget()
+                self.detect_sub[_k] = _w
+                dv.addWidget(_w, 1)
+            self._build_speed(self.detect_sub["speed"])
+            self._build_net(self.detect_sub["net"])
+            self._switch_detect_mode(0)
             self._build_plist(self.pages["plist"])
             self._build_report(self.pages["report"])
             self._build_push(self.pages["push"])
@@ -6163,8 +6239,13 @@ def run_gui():
                 except Exception:
                     pass
 
+        def _switch_detect_mode(self, idx):
+            """检测中心内切换子模式：只显隐两个子页，不影响各自的表格与 worker。"""
+            self.detect_sub["speed"].setVisible(idx == 0)
+            self.detect_sub["net"].setVisible(idx == 1)
+
         def _switch_page(self, idx):
-            names = ["cat", "jar", "speed", "net", "plist", "report", "push", "sect"]
+            names = ["cat", "jar", "detect", "plist", "report", "push", "sect"]
             for i, n in enumerate(names):
                 self.pages[n].setVisible(i == idx)
             # 按**页名**判断（不要用 len(names)-1：以后再加页会指错对象）
