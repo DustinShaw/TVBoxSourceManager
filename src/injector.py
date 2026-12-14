@@ -28,7 +28,7 @@ from datetime import datetime
 # 版本号：常规写作「发布日期+时间」YYMMDDHHMM（build.py 会核对日期部分=今天）；
 # 临时节假日版可直接写标记串（如“2026 国庆特别版”），build.py 检测到非 10 位数字
 # 会自动跳过日期核对并给出提示。恢复常规发版时改回 YYMMDDHHMM 即可。
-APP_VERSION = "1.9.0"        # 语义化三段式版本（major.minor.patch；exe 名「TVBox源管家 v<版本>.exe」）
+APP_VERSION = "2.0.0"        # 语义化三段式版本（major.minor.patch；exe 名「TVBox源管家 v<版本>.exe」）
                              # 历史：2026-10-10 之前用 YYMMDDHHMM 时间戳，本版起统一为三段式。
 APP_NAME = "TVBox源管家"             # 应用名（窗口标题基础名；版本号移入「关于」）
 APP_TITLE = APP_NAME            # 主窗口标题基础名（实际标题 = 仓库路径 — TVBox源管家）
@@ -172,7 +172,7 @@ def run_gui():
             QTabWidget,
             QAbstractItemView, QProgressBar, QMenu, QFrame, QRadioButton,
             QInputDialog, QComboBox, QGridLayout, QSizePolicy,
-            QTreeWidget, QTreeWidgetItem,
+            QTreeWidget, QTreeWidgetItem, QStackedWidget,
         )
         from PySide6.QtGui import (QColor, QFont, QKeySequence, QShortcut,
                                    QDesktopServices)  # Qt6：QShortcut 已移入 QtGui
@@ -191,7 +191,7 @@ def run_gui():
             QTabWidget,
             QAbstractItemView, QProgressBar, QMenu, QFrame, QRadioButton,
             QInputDialog, QComboBox, QGridLayout, QSizePolicy,
-            QTreeWidget, QTreeWidgetItem,
+            QTreeWidget, QTreeWidgetItem, QStackedWidget,
             QShortcut,          # Qt5：QShortcut 属于 QtWidgets
         )
         from PySide2.QtGui import (QColor, QFont, QKeySequence,
@@ -234,6 +234,27 @@ def run_gui():
                 "dlg/geo/%s" % key, win.saveGeometry())
         except Exception:
             pass
+
+    # ---- T2 内嵌支持：对话框既能独立 exec()（测试/老路径），也能内嵌为主窗口页 ----
+    # 内嵌时「关闭」不调 accept()/reject()（那会结束 dialog 并可能销毁），
+    # 而是回调宿主的 _nav_to("inject") 切回注入页；宿主持有实例，文档不销毁。
+    def _close_or_back(win):
+        if getattr(win, "_embedded", False):
+            # 先执行该页自己的收尾（停线程/保存设置/落盘），再切回宿主注入页。
+            try:
+                fn = getattr(win, "_on_back", None)
+                if callable(fn):
+                    fn()
+            except Exception:
+                pass
+            host = getattr(win, "_host", None)
+            if host is not None:
+                try:
+                    host._nav_to("inject")
+                    return
+                except Exception:
+                    pass
+        win.close()
 
     def _app_exec(app):
         """启动事件循环：Qt6/Qt5 都通过 app.exec() 退出；
@@ -727,7 +748,29 @@ def run_gui():
 
         # ---- UI 构造 ----
         def _build_ui(self):
-            root = QVBoxLayout(self)
+            # T2：主窗口 = 顶部工作区导航 + QStackedWidget（注入/站点管理/工具箱/能力卡）。
+            # 消灭弹窗层级：这些界面全部内嵌为页，尺寸由主窗口统一自适应。
+            self._pages = {}
+            self._stack = QStackedWidget()
+            nav = QHBoxLayout()
+            nav.addWidget(QLabel("工作区："))
+            self._nav_btns = {}
+            for _key, _label in (("inject", "🏠 注入"), ("config", "📋 站点管理"),
+                                 ("toolbox", "🧰 工具箱"), ("probe", "🩺 能力卡")):
+                _b = QPushButton(_label, clicked=lambda _c=False, _k=_key: self._nav_to(_k))
+                _b.setCheckable(True)
+                self._nav_btns[_key] = _b
+                nav.addWidget(_b)
+            nav.addStretch(1)
+
+            outer = QVBoxLayout(self)
+            outer.addLayout(nav)
+            outer.addWidget(self._stack, 1)
+
+            page_inject = QWidget()
+            self._pages["inject"] = page_inject
+            self._stack.addWidget(page_inject)
+            root = QVBoxLayout(page_inject)
 
             h = QHBoxLayout()
             h.addWidget(QLabel("仓库目录:"))
@@ -923,6 +966,110 @@ def run_gui():
                 self.ent_cfg.setCurrentText(cfg)
             return cfg, None
 
+        # ---- T2 工作区导航：所有功能页内嵌，不再弹窗（保留 dialog 独立 exec 供测试/老路径）----
+        def _nav_to(self, key):
+            """切到指定工作区页。config/probe/toolbox 延迟构建，仅构建一次并复用。"""
+            if not hasattr(self, "_stack"):
+                return
+            if key == "inject":
+                self._stack.setCurrentIndex(0)
+            else:
+                page = self._ensure_page(key)
+                if page is None:
+                    return
+                self._stack.setCurrentWidget(page)
+            for _k, _b in getattr(self, "_nav_btns", {}).items():
+                try:
+                    _b.setChecked(_k == key)
+                except Exception:
+                    pass
+
+        def _ensure_page(self, key):
+            """构建并缓存内嵌页；失败返回 None 并回提示。"""
+            if key in self._pages and self._pages[key] is not None:
+                return self._pages[key]
+            if not self.raw:
+                QMessageBox.information(self, "提示", "尚未成功加载配置，无法进入该工作区。")
+                return None
+            try:
+                if key == "config":
+                    dlg = ConfigDialog(
+                        self, self.repo_dir, self.raw, self.sites, self.cfg_file, self.base_dir,
+                        embedded=True, host=self)
+                    dlg.finished.connect(lambda _r, d=dlg: self._on_embedded_closed("config", d))
+                elif key == "probe":
+                    items = getattr(self, "_pending_probe_items", None) or self._probe_items()
+                    if not items:
+                        QMessageBox.information(
+                            self, "能力卡", "当前配置没有可探测的源。")
+                        return None
+                    dlg = _ProbeDialog(self, items, cfg_dialog=None,
+                                       embedded=True, host=self)
+                    dlg.finished.connect(lambda _r, d=dlg: self._on_embedded_closed("probe", d))
+                elif key == "toolbox":
+                    dlg = _ToolboxDialog(
+                        self, self.sites, self.base_dir, self.repo_dir,
+                        embedded=True, host=self)
+                    dlg.finished.connect(lambda _r, d=dlg: self._on_embedded_closed("toolbox", d))
+                else:
+                    return None
+                self._pages[key] = dlg
+                self._stack.addWidget(dlg)
+                return dlg
+            except Exception as ex:
+                QMessageBox.critical(self, "错误", "打开工作区失败：%s" % ex)
+                return None
+
+        def _probe_items(self, entries=None):
+            """与 ConfigDialog.probe_config 同源的可探测源列表（供内嵌能力卡页）。"""
+            entries = self.sites if entries is None else entries
+            roots = default_search_roots(self.repo_dir, self.cfg_file)
+            name_map = discover_py_files(roots) if roots else {}
+            items = []
+            for e in entries:
+                api = str(e.get("api", ""))
+                key = str(e.get("key", ""))
+                if not api:
+                    continue
+                t = _norm_type(e.get("type"))
+                if t is None:
+                    t = infer_type(api)
+                if t == 1 and api.startswith("http"):
+                    items.append((key, str(e.get("name") or key), e, api, e.get("ext")))
+                elif t == 3:
+                    is_sp = api.startswith("csp_") or api.endswith((".py", ".js", ".jar", ".drpy"))
+                    if not is_sp:
+                        continue
+                    if api.startswith("http"):
+                        items.append((key, str(e.get("name") or key), e, api, e.get("ext")))
+                    elif self.base_dir:
+                        p, _ = resolve_spider_path_resilient(self.base_dir, api,
+                                                             self.repo_dir, name_map)
+                        if p and os.path.isfile(p):
+                            items.append((key, str(e.get("name") or key), e, api, e.get("ext")))
+                elif api.startswith("http"):
+                    items.append((key, str(e.get("name") or key), e, api, e.get("ext")))
+            return items
+
+        def _invalidate_pages(self, *keys):
+            """配置/仓库变更后丢弃缓存的内嵌页，下次进入按新数据重建。"""
+            for k in keys:
+                d = self._pages.pop(k, None)
+                if d is not None:
+                    try:
+                        self._stack.removeWidget(d)
+                        d.deleteLater()
+                    except Exception:
+                        pass
+
+        def _on_embedded_closed(self, key, dlg):
+            """内嵌页关闭/返回：config 页若有改动则刷新主仓库；始终切回注入页。"""
+            if key == "config" and getattr(dlg, "changed", False):
+                self._invalidate_pages("config", "probe", "toolbox")
+                self.load_repo()
+                self.log_msg("配置已更新。", "ok")
+            self._nav_to("inject")
+
         def _repo_title(self):
             """标题 = 仓库路径 — TVBox源管家 v<版本>（仓库未选时仅「TVBox源管家 v<版本>」）。"""
             return tagged_title(self.repo_dir or "")
@@ -954,6 +1101,8 @@ def run_gui():
                 self.log_msg(err, "err")
                 return
             self._refresh_cfg_candidates()
+            if hasattr(self, "_invalidate_pages"):
+                self._invalidate_pages("config", "probe", "toolbox")
             self.load_repo()
 
         def load_repo(self):
@@ -994,6 +1143,8 @@ def run_gui():
                 except Exception:
                     pass
                 self._refresh_cfg_candidates()
+                if hasattr(self, "_invalidate_pages"):
+                    self._invalidate_pages("config", "probe", "toolbox")
                 self.load_repo()
 
         # ---- 列表刷新 ----
@@ -1240,13 +1391,11 @@ def run_gui():
 
         # ---- ④ 查看/修改配置 ----
         def view_config(self):
+            # T2：内嵌为工作区页（原弹窗 exec 路径保留在 _ensure_page 之外不再走）
             if not self.raw:
                 QMessageBox.critical(self, "错误", "尚未成功加载配置（%s）。" % self.cfg_file)
                 return
-            dlg = ConfigDialog(self, self.repo_dir, self.raw, self.sites, self.cfg_file, self.base_dir)
-            if dlg.exec() == QDialog.Accepted and dlg.changed:
-                self.load_repo()
-                self.log_msg("配置已更新。", "ok")
+            self._nav_to("config")
 
         # ---- ⑤ 配置查重 ----
         def check_dups(self):
@@ -1582,8 +1731,11 @@ def run_gui():
     class ConfigDialog(QDialog):
         """查看/编辑/删除已注册站点的对话框，保存时手术式写回并备份。"""
 
-        def __init__(self, parent, repo_dir, raw, sites, cfg_file=CONFIG_NAME, base_dir=None):
+        def __init__(self, parent, repo_dir, raw, sites, cfg_file=CONFIG_NAME, base_dir=None,
+                     embedded=False, host=None):
             super().__init__(parent)
+            self._embedded = embedded       # T2：内嵌为主窗口工作区页时 True
+            self._host = host               # 宿主页（App），关闭时切回注入页
             self.repo_dir = repo_dir
             self.cfg_file = cfg_file
             # 基准目录：api / py 目录相对它解析（配置在子目录时 ≠ 仓库根目录）
@@ -2694,7 +2846,7 @@ def run_gui():
             b_save = _mk_btn("💾 保存并写入", self.save, "primary", busy=True)
             grid.addWidget(b_save, 0, len(batch), 1, 2,
                            Qt.AlignRight | Qt.AlignVCenter)
-            grid.addWidget(_mk_btn("关闭", self.close), 1, len(tools),
+            grid.addWidget(_mk_btn("关闭", lambda: _close_or_back(self)), 1, len(tools),
                            Qt.AlignRight | Qt.AlignVCenter)
             root.addLayout(grid)
 
@@ -4034,7 +4186,10 @@ def run_gui():
                 msg += "\n\n跳过 %d 个 .py：\n" % len(py_skipped)
                 msg += "\n".join("• %s（%s）" % (p, r) for p, r in py_skipped)
             QMessageBox.information(self, "完成", msg)
-            self.accept()
+            if getattr(self, "_embedded", False) and getattr(self, "_host", None) is not None:
+                self._host._on_embedded_closed("config", self)
+            else:
+                self.accept()
 
         # ---- 导出统一入口（T1-b：两个导出合并为一个按钮）----
         def choose_export_mode(self):
@@ -4152,18 +4307,25 @@ def run_gui():
                     items.append((key, str(e.get("name") or key), e, api, e.get("ext")))
             if not items:
                 QMessageBox.information(
-                    self, "源测活",
+                    self, "能力卡",
                     "当前配置里没有可探测的源（需为 type:1 直连 / type:3 本地 .py / "
                     "type:0·4 且 http 的站点）。")
                 return
-            _ProbeDialog(self.parent(), items, cfg_dialog=self).exec()
+            if getattr(self, "_embedded", False) and getattr(self, "_host", None) is not None:
+                self._host._pending_probe_items = items
+                self._host._nav_to("probe")
+            else:
+                _ProbeDialog(self.parent(), items, cfg_dialog=self).exec()
 
         # ---- 工具箱：分类识别 / JAR 检查 / 测速 / 网络诊断 / 直播表转换 / 诊断报告 ----
         def open_toolbox(self):
             """打开「工具箱」对话框：把新增的零 Qt 纯逻辑模块（pyinj_jar /
             pyinj_playlist / pyinj_report / pyinj_kw / pyinj_speed / pyinj_netdiag）
             的能力接到界面上。对话框只读检测、不直接改配置，保证安全。"""
-            _ToolboxDialog(self, self.entries, self.base_dir, self.repo_dir).exec()
+            if getattr(self, "_embedded", False) and getattr(self, "_host", None) is not None:
+                self._host._nav_to("toolbox")
+            else:
+                _ToolboxDialog(self, self.entries, self.base_dir, self.repo_dir).exec()
 
     # ------------------------------------------------------------------
     # 站点预览表格：导出干净配置（首列 = 勾选框）
@@ -5145,10 +5307,13 @@ def run_gui():
         P_NAME, P_VERDICT, P_CLASSES, P_TABS, P_VIDEOS, P_NOTE, P_CAP = (
             0, 1, 2, 3, 4, 5, 6)
 
-        def __init__(self, parent, items, cfg_dialog=None):
+        def __init__(self, parent, items, cfg_dialog=None, embedded=False, host=None):
             # T0 解除三层嵌套：parent 传主窗口（App），cfg_dialog 显式持有原 ConfigDialog
             # 的引用（表格操作 / 新鲜度落盘仍走它），两者分离，弹窗不再叠在 ConfigDialog 上。
+            # T2：embedded=True 时作为主窗口工作区页内嵌，关闭回调宿主切回注入页。
             super().__init__(parent)
+            self._embedded = embedded
+            self._host = host
             self._cfg = cfg_dialog if cfg_dialog is not None else parent
             self.items = items               # [(key, name, entry, api, ext), ...]
             self.results = {}                # key -> 结果 dict
@@ -5253,7 +5418,7 @@ def run_gui():
             hb.addStretch(1)
             self.lbl_sum = QLabel("")
             hb.addWidget(self.lbl_sum)
-            hb.addWidget(QPushButton("关闭", clicked=self.close))
+            hb.addWidget(QPushButton("关闭", clicked=lambda: _close_or_back(self)))
             root.addLayout(hb)
 
             self.prog = QProgressBar()
@@ -5816,7 +5981,8 @@ def run_gui():
                 except Exception:
                     pass
 
-        def closeEvent(self, event):
+        def _on_back(self):
+            """内嵌「返回」与独立关窗共用的收尾：停线程、退订、落盘新鲜度。"""
             self._closed = True
             if self._worker is not None:
                 self._worker.stop()
@@ -5832,6 +5998,9 @@ def run_gui():
                     _p._refresh_table()
             except Exception:
                 pass
+
+        def closeEvent(self, event):
+            self._on_back()
             try:
                 super().closeEvent(event)
             except Exception:
@@ -6005,8 +6174,10 @@ def run_gui():
             self.accept()
 
     class _ToolboxDialog(QDialog):
-        def __init__(self, parent, entries, base_dir, repo_dir):
+        def __init__(self, parent, entries, base_dir, repo_dir, embedded=False, host=None):
             super().__init__(parent)
+            self._embedded = embedded
+            self._host = host
             self.entries = [dict(e) for e in (entries or [])]
             self.base_dir = base_dir
             self.repo_dir = repo_dir
@@ -6096,7 +6267,7 @@ def run_gui():
 
             hb = QHBoxLayout()
             hb.addStretch(1)
-            hb.addWidget(QPushButton("关闭", clicked=self.close))
+            hb.addWidget(QPushButton("关闭", clicked=lambda: _close_or_back(self)))
             root.addLayout(hb)
             self._switch_page(0)
 
@@ -7278,7 +7449,8 @@ def run_gui():
             except Exception:
                 pass
 
-        def closeEvent(self, event):
+        def _on_back(self):
+            """内嵌「返回」与独立关窗共用收尾：保存上传参数 + 停所有后台线程。"""
             self._closed = True
             # 关窗即保存上传参数（adb 路径 / 设备地址 / 远端目录 / 排除规则等），
             # 不必非要点「连接并检测」或「开始上传」才落盘。
@@ -7303,6 +7475,9 @@ def run_gui():
                     self._push_worker.wait(2000)
             except Exception:
                 pass
+
+        def closeEvent(self, event):
+            self._on_back()
             try:
                 super().closeEvent(event)
             except Exception:

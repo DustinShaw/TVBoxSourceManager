@@ -61,9 +61,10 @@ TVBox源管家是一款**结构化配置管理桌面工具**，用于批量维�
 
 | 文件 | 适用系统 |
 | --- | --- |
-| `TVBox源管家 v1.9.0.exe` | Windows 10+（Qt6） |
+| `TVBox源管家 v2.0.0.exe` | Windows 10+（Qt6） |
+| `TVBox源管家 v2.0.0-Win7.exe` | Windows 7（Qt5） |
 
-> 本版仅发布通用版。Windows 7 用户可下载历史版本（`v1.6.0-Win7.exe`）使用；如有专门需求，源码仍保留 Win7 构建链。
+> 本版同时发布通用版与 Win7 版（Release 资产名去掉中文空格：`TVBox.v2.0.0.exe` / `TVBox.v2.0.0-Win7.exe`）。
 
 ## 🚀 快速开始
 
@@ -106,7 +107,7 @@ python scripts/build.py         # 标准版（需要 PySide6）
 python scripts/build_win7.py    # Win7 版（需要 PySide2）
 ```
 
-版本号统一在 `injector.py` 顶部 `APP_VERSION` 定义，采用语义化三段式 `major.minor.patch`（如 `v1.9.0`）；构建脚本据此命名产物并做一致性核对。常规发布只出通用版（Qt6），Win7 版仅在专门需要时单独构建。
+版本号统一在 `injector.py` 顶部 `APP_VERSION` 定义，采用语义化三段式 `major.minor.patch`（如 `v2.0.0`）；构建脚本据此命名产物并做一致性核对。从 v2.0.0 起，通用版（Qt6）与 Win7 版（Qt5）同时构建发布。
 
 ## 📄 许可证
 
