@@ -28,7 +28,7 @@ from datetime import datetime
 # 版本号：常规写作「发布日期+时间」YYMMDDHHMM（build.py 会核对日期部分=今天）；
 # 临时节假日版可直接写标记串（如“2026 国庆特别版”），build.py 检测到非 10 位数字
 # 会自动跳过日期核对并给出提示。恢复常规发版时改回 YYMMDDHHMM 即可。
-APP_VERSION = "2.0.0"        # 语义化三段式版本（major.minor.patch；exe 名「TVBox源管家 v<版本>.exe」）
+APP_VERSION = "2.1.0"        # 语义化三段式版本（major.minor.patch；exe 名「TVBox源管家 v<版本>.exe」）
                              # 历史：2026-10-10 之前用 YYMMDDHHMM 时间戳，本版起统一为三段式。
 APP_NAME = "TVBox源管家"             # 应用名（窗口标题基础名；版本号移入「关于」）
 APP_TITLE = APP_NAME            # 主窗口标题基础名（实际标题 = 仓库路径 — TVBox源管家）
@@ -842,7 +842,6 @@ def run_gui():
             row2 = QHBoxLayout()
             row2.setSpacing(6)
             row2.addWidget(lbl_repo)
-            row2.addWidget(_mkbtn("⚙ 管理站点", self.view_config))
             row2.addWidget(_mkbtn("🔀 合并导入", self.merge_import, accent="primary"))
             row2.addWidget(_mkbtn("✓ 查重", self.check_dups))
             row2.addWidget(_mkbtn("♻ 去重", self.dedup))
@@ -2812,31 +2811,20 @@ def run_gui():
                     self._btn_enable = b
 
             # ---- 第 2 行：检测工具 + 导出 ----
-            # ⚠️ 命名/提示设计（2026-10-21 用户反馈：源测活 vs 需代理筛选 让人搞不清）：
-            #   下面两个都是**独立工具**，各自弹自己的窗口，与上方「后台检测」勾选项无关。
-            tools = [("🩺 源能力卡", self.probe_config, None),
-                     ("🔎 需代理筛选", self.scan_proxy_sites, None),
-                     ("🧰 工具箱", self.open_toolbox, None),
+            # ⚠️ 2026-12-21 入口唯一化：源能力卡 / 工具箱已提升为顶部工作区导航，
+            #   不再在本页重复放置跳转按钮；本页只保留真正作用于本表的工具。
+            #   「🔎 需代理筛选」写回本表「需代理」列、供过滤，属本页数据源，非导航，保留。
+            tools = [("🔎 需代理筛选", self.scan_proxy_sites, None),
                      ("⇅ 排序写回配置", self.write_sorted_order, None),
                      ("📤 导出配置", self.choose_export_mode, None)]
             for i, (txt, fn, accent) in enumerate(tools):
                 b = _mk_btn(txt, fn, accent)
-                if txt == "🩺 源能力卡":
-                    b.setToolTip(
-                        "**模拟影视仓真正加载这个源**，加载不出分类栏 = 死源。\n"
-                        "覆盖：type:1 直连（HTTP 取分类）、type:3 本地 .py（子进程隔离跑）。\n"
-                        "结果独立成表，不写回主表。\n"
-                        "⚠️ 与工具箱「检测中心·源测速」的区别：\n"
-                        "   · 源测速 = 测延迟与下载，判「快不快、能不能下」；\n"
-                        "   · 源能力卡 = 真加载一次，判「影视仓还认不认这个源」。")
-                elif txt == "🔎 需代理筛选":
+                if txt == "🔎 需代理筛选":
                     b.setToolTip(
                         "**找出需要代理才能访问的站点**，结果标记到表格「需代理」列，供筛选。\n"
                         "与工具箱「网络诊断」同一套判据（DNS 失败 / 命中代理域名库 / 连接被拒），"
                         "但这里只出标记、不出明细表。\n"
-                        "⚠️ 要细看 DNS、IP、耗时与具体结论 → 去工具箱「网络诊断」。")
-                elif txt == "🧰 工具箱":
-                    b.setToolTip("分类识别 / JAR 检查 / 检测中心（测速·网络诊断）/ 上传到电视 / 分区管理 等。")
+                        "⚠️ 要细看 DNS、IP、耗时与具体结论 → 顶部「🧰 工具箱」→「网络诊断」。")
                 elif txt == "📤 导出配置":
                     b.setToolTip("两种导出：① 自定义勾选导出单份配置；② 按成人标记一键分流纯净版+完整版。")
                 grid.addWidget(b, 1, i)
@@ -2857,9 +2845,10 @@ def run_gui():
             cheats = QLabel(
                 "<b>检测分两层：</b>"
                 "上方 3 个<b>勾选框</b>＝对主表批量快检（共用一套 开始/暂停/停止，结果写回表格列）；"
-                "下方 <b>🧰 工具箱</b>里的功能出明细表。"
+                "顶部「<b>🧰 工具箱</b>」工作区里的功能出明细表。"
                 "&nbsp;|&nbsp;"
-                "<b>🩺源测活</b>、<b>🔎需代理筛选</b> 是主窗口的独立工具。"
+                "「<b>🔎 需代理筛选</b>」写回本表标记供过滤；"
+                "「<b>🩺 能力卡</b>」已移至顶部工作区导航。"
                 "<br>"
                 "<b>易混对照：</b>"
                 "<b>连通性快检</b>只问<b>通不通</b>（主表批量、快）"
@@ -2869,7 +2858,7 @@ def run_gui():
                 "&nbsp;vs&nbsp; <b>工具箱·网络诊断</b>出<b>DNS/IP/耗时明细</b>；"
                 "&nbsp;|&nbsp;"
                 "<b>深度检测</b>＝<b>连通性快检</b>的加强模式（更准更慢），"
-                "<b>🩺源测活</b>＝真加载一次只答<b>死活</b>。"
+                "<b>🩺 能力卡</b>＝真加载一次只答<b>死活</b>。"
             )
             cheats.setTextFormat(Qt.RichText)
             cheats.setWordWrap(True)
