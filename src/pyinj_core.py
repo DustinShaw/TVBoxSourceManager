@@ -1432,7 +1432,9 @@ BACKUP_KEEP = 10  # 备份轮转：backups/ 目录只保留最近 N 份
 
 def backup_and_write(repo_dir, new_text, cfg_name=CONFIG_NAME):
     """备份配置文件到 repo/backups/（按时间戳存档，只留最近 BACKUP_KEEP 份）后写入 new_text。
+    写盘前校验 new_text、写盘后读回成品再做一次严格语法校验；失败中止/回滚并抛 ValueError。
     返回备份文件完整路径。历史行为（配置同目录 <cfg>.bak.<ts>）已废弃，旧散落备份不受影响。"""
+    validate_config_text(new_text)  # 写前拦截，避免备份轮转被无效写入污染
     cfg = cfg_name if os.path.isabs(cfg_name) else os.path.join(repo_dir, cfg_name)
     bdir = os.path.join(os.path.dirname(cfg), "backups")
     try:
@@ -1454,6 +1456,15 @@ def backup_and_write(repo_dir, new_text, cfg_name=CONFIG_NAME):
         pass
     with open(cfg, "w", encoding="utf-8") as f:
         f.write(new_text)
+    try:
+        with open(cfg, "r", encoding="utf-8") as f:
+            validate_config_text(f.read())  # 成品配置语法校验
+    except Exception:
+        try:
+            shutil.copy2(bak, cfg)          # 成品异常 → 回滚到改动前
+        except Exception:
+            pass
+        raise
     return bak
 
 
@@ -2264,6 +2275,172 @@ def load_sites_from_file(path):
     if not os.path.isfile(path):
         raise ValueError("文件不存在：%s" % path)
     return load_sites_from_text(read_text(path))
+
+
+# ---------------------------------------------------------------------------
+# 合并导入专用：宽松解析（只作用于合并源；主配置读取/写回仍走严格口径）
+# ---------------------------------------------------------------------------
+_BARE_VALUE_RE = re.compile(r'("[A-Za-z_][A-Za-z0-9_]*"\s*:\s*)([^,\{\}\[\]]+)')
+
+
+def _repair_bare_values(text):
+    """给形如 `"name":黄色资源"` 的裸串补引号（漏开引号 / 尾部多余引号）。
+
+    仅匹配 `"字段":` 后的值位置；跳过已加引号的值、对象/数组、布尔与数字。
+    ⚠️ 必须在 strip_jsonc_comments() **之前**调用：错位的引号会让注释剥离
+    把后续 URL 里的 `//` 误判为注释，造成二次破坏。
+    """
+    def _rep(m):
+        raw = m.group(2).strip().rstrip('"').strip()
+        if (not raw or raw.startswith(('"', '[', '{'))
+                or raw in ("true", "false", "null")
+                or re.fullmatch(r"-?\d+(\.\d+)?", raw)):
+            return m.group(0)
+        return m.group(1) + '"' + raw + '"'
+    return _BARE_VALUE_RE.sub(_rep, text)
+
+
+def _find_sites_body(text):
+    """粗定位 `"sites": [ ... ]` 的方括号内部文本；定位失败返回 None。"""
+    m = re.search(r'"sites"\s*:\s*\[', text)
+    if not m:
+        return None
+    i, depth, in_str = m.end(), 1, False
+    while i < len(text) and depth > 0:
+        c = text[i]
+        if in_str:
+            if c == "\\":
+                i += 2
+                continue
+            if c == '"':
+                in_str = False
+        else:
+            if c == '"':
+                in_str = True
+            elif c == '[':
+                depth += 1
+            elif c == ']':
+                depth -= 1
+        i += 1
+    return text[m.end():i - 1 if depth == 0 else i]
+
+
+def _salvage_sites(text):
+    """条目级兜底：整份 JSON 仍不合法时，从 sites 数组逐条捞取有效对象。
+    返回 ([(obj, disabled), ...], 跳过条数)。"""
+    body = _find_sites_body(text)
+    if body is None:
+        return [], 0
+    raw_objs = []
+    obj_start, obj_depth, in_str = None, 0, False
+    j = 0
+    while j < len(body):
+        c = body[j]
+        if in_str:
+            if c == "\\":
+                j += 2
+                continue
+            if c == '"':
+                in_str = False
+            j += 1
+            continue
+        if c == '/' and j + 1 < len(body) and body[j + 1] == '/':
+            while j < len(body) and body[j] != '\n':
+                j += 1
+            continue
+        if c == '/' and j + 1 < len(body) and body[j + 1] == '*':
+            j += 2
+            while j + 1 < len(body) and not (body[j] == '*' and body[j + 1] == '/'):
+                j += 1
+            j += 2
+            continue
+        if c == '"':
+            in_str = True
+        elif c == '{':
+            prev = body[:j].rstrip()
+            nested = bool(prev) and prev[-1] in ':[,'
+            if obj_depth == 0 or (not nested and obj_start is not None):
+                # 上一对象未闭合又遇到新的对象起点（前驱非 :/[/,）→ 判为坏行，从此处重来
+                obj_start, obj_depth = j, 1
+            else:
+                obj_depth += 1
+        elif c == '}':
+            obj_depth -= 1
+            if obj_depth == 0 and obj_start is not None:
+                raw_objs.append(body[obj_start:j + 1])
+                obj_start = None
+        j += 1
+    items, skipped = [], 0
+    seen = set()
+    for raw_obj in raw_objs:
+        try:
+            obj = json.loads(_strip_trailing_commas(strip_jsonc_comments(_repair_bare_values(raw_obj))))
+            if isinstance(obj, dict) and (obj.get("key") or obj.get("api")):
+                sig = (obj.get("key"), obj.get("api"))
+                if sig not in seen:
+                    seen.add(sig)
+                    items.append((normalize_site_full(obj), False))
+            else:
+                skipped += 1
+        except Exception:
+            skipped += 1
+    # 行级补救：坏行之后的单行对象可能被未闭合括号吞掉，逐行再捞一遍
+    for line in body.splitlines():
+        raw_line = line.strip()
+        if not raw_line.startswith("{"):
+            continue
+        s = raw_line.rstrip(",").strip()
+        if not s.endswith("}"):
+            if raw_line.endswith((",", "}")):
+                skipped += 1  # 单行未闭合坏条目
+            continue
+        try:
+            obj = json.loads(_strip_trailing_commas(strip_jsonc_comments(_repair_bare_values(s))))
+        except Exception:
+            skipped += 1
+            continue
+        if isinstance(obj, dict) and (obj.get("key") or obj.get("api")):
+            sig = (obj.get("key"), obj.get("api"))
+            if sig not in seen:
+                seen.add(sig)
+                items.append((normalize_site_full(obj), False))
+    return items, skipped
+
+
+def prepare_merge_source(text):
+    """合并导入专用宽松解析 → (items, usable_text, skipped, repaired)。
+
+    1) 常规容错解析（注释 / 尾逗号）成功 → 原样返回；
+    2) 失败 → 先补裸串引号再解析；
+    3) 仍失败 → 从 sites 数组逐条 salvage，报告跳过条数；
+       一条都捞不到则抛 ValueError，由调用方提示解析失败。
+    `usable_text` 是修复后文本，供 load_array_items / parse_sites_with_disabled 使用。
+    """
+    try:
+        return load_sites_from_text(text), text, 0, False
+    except Exception as ex:
+        orig_err = str(ex)
+    fixed = _repair_bare_values(text)
+    try:
+        return load_sites_from_text(fixed), fixed, 0, True
+    except Exception as ex:
+        fixed_err = str(ex)
+    items, skipped = _salvage_sites(fixed)
+    if not items:
+        raise ValueError("不是合法的 JSON / JSONC，且未找到可恢复的站点条目：%s" % (fixed_err or orig_err))
+    return items, fixed, skipped, True
+
+
+def validate_config_text(text):
+    """成品配置文件严格语法校验：允许 JSONC 注释与尾逗号，拒绝裸串等非法语法。
+    失败抛 ValueError（含行列号），调用方应中止写盘。"""
+    try:
+        data = json.loads(_strip_trailing_commas(strip_jsonc_comments(text)))
+    except Exception as ex:
+        raise ValueError("成品配置语法校验失败：%s" % ex)
+    if not isinstance(data, (dict, list)):
+        raise ValueError("成品配置语法校验失败：顶层必须是 JSON 对象或数组")
+    return data
 
 
 # ---------------------------------------------------------------------------
@@ -3516,11 +3693,13 @@ def _validate_sites_result(text, want_keys=(), base_keys=(), disabled_keys=()):
 # ----------------------------------------------------------------------------
 def load_array_items(text, name, accept_strings=False):
     """从配置文本里读取 name 数组（lives/parses 等）的条目列表（仅用于判重检测，不写回）。
-    用 parse_jsonc 解析（会剥离注释，对检测足够）；失败返回空列表。
+    用 parse_config_text 解析（容忍注释与尾逗号）；失败返回空列表。
     accept_strings=True 时同时保留字符串条目（用于 ads 等字符串数组区块）。"""
     try:
-        data = parse_jsonc(text)
+        data = parse_config_text(text)
     except Exception:
+        return []
+    if not isinstance(data, dict):
         return []
     arr = data.get(name)
     if isinstance(arr, list):

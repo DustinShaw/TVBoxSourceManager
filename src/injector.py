@@ -28,7 +28,7 @@ from datetime import datetime
 # 版本号：常规写作「发布日期+时间」YYMMDDHHMM（build.py 会核对日期部分=今天）；
 # 临时节假日版可直接写标记串（如“2026 国庆特别版”），build.py 检测到非 10 位数字
 # 会自动跳过日期核对并给出提示。恢复常规发版时改回 YYMMDDHHMM 即可。
-APP_VERSION = "2.1.1"        # 语义化三段式版本（major.minor.patch；exe 名「TVBox源管家 v<版本>.exe」）
+APP_VERSION = "2.2.0"        # 语义化三段式版本（major.minor.patch；exe 名「TVBox源管家 v<版本>.exe」）
                              # 历史：2026-10-10 之前用 YYMMDDHHMM 时间戳，本版起统一为三段式。
 APP_NAME = "TVBox源管家"             # 应用名（窗口标题基础名；版本号移入「关于」）
 APP_TITLE = APP_NAME            # 主窗口标题基础名（实际标题 = 仓库路径 — TVBox源管家）
@@ -200,6 +200,14 @@ def run_gui():
                                     Slot, QItemSelectionModel,
                                     QTimer, QSettings, QEvent, QUrl)
         QT_BINDING = "PySide2"
+
+    # ---- 统一写回：backup_and_write 内含成品配置语法校验，失败弹窗并中止 ----
+    def _guarded_write(parent, repo_dir, new_text, cfg_file):
+        try:
+            return backup_and_write(repo_dir, new_text, cfg_file)
+        except Exception as ex:
+            QMessageBox.critical(parent, "成品配置校验失败", str(ex))
+            return None
 
     # ---- 对话框几何记忆（T0 止血：每个弹窗记住大小/位置，不再每次手拖）----
     # 键名 `dlg/geo/<key>`；默认尺寸按屏幕可用区裁剪，保证小屏也能完整显示。
@@ -1422,7 +1430,9 @@ def run_gui():
             msg += "\n".join("• %s（%s）" % (key, name) for key, name, reason in removed)
             if QMessageBox.question(self, "确认去重", msg + "\n\n确定立即写入吗？") != QMessageBox.Yes:
                 return
-            bak = backup_and_write(self.repo_dir, new_text, self.cfg_file)
+            bak = _guarded_write(self, self.repo_dir, new_text, self.cfg_file)
+            if not bak:
+                return
             self.raw = new_text
             self.load_repo()
             QMessageBox.information(
@@ -3762,7 +3772,9 @@ def run_gui():
             if not ok_keys:
                 QMessageBox.warning(self, "失败", "没有可禁用的站点（未在配置中找到）。")
                 return
-            bak = backup_and_write(self.repo_dir, new_text, self.cfg_file)
+            bak = _guarded_write(self, self.repo_dir, new_text, self.cfg_file)
+            if not bak:
+                return
             self.raw = new_text
             self.changed = True
             for e in targets:
@@ -3920,7 +3932,9 @@ def run_gui():
                     done.append(k)
             if not done:
                 return 0, None
-            bak = backup_and_write(self.repo_dir, new_text, self.cfg_file)
+            bak = _guarded_write(self, self.repo_dir, new_text, self.cfg_file)
+            if not bak:
+                return 0, None
             self.raw = new_text
             self.changed = True
             for e in active:
@@ -3997,7 +4011,9 @@ def run_gui():
             if not done:
                 QMessageBox.warning(self, "失败", "未找到任何可禁用的短剧站点。")
                 return
-            bak = backup_and_write(self.repo_dir, new_text, self.cfg_file)
+            bak = _guarded_write(self, self.repo_dir, new_text, self.cfg_file)
+            if not bak:
+                return
             self.raw = new_text
             self.changed = True
             for e in self.entries:
@@ -4043,7 +4059,9 @@ def run_gui():
             if not done:
                 QMessageBox.warning(self, "失败", "未找到任何可禁用的直播站点。")
                 return
-            bak = backup_and_write(self.repo_dir, new_text, self.cfg_file)
+            bak = _guarded_write(self, self.repo_dir, new_text, self.cfg_file)
+            if not bak:
+                return
             self.raw = new_text
             self.changed = True
             for e in self.entries:
@@ -4077,7 +4095,9 @@ def run_gui():
             if not ok_keys:
                 QMessageBox.warning(self, "失败", "没有可启用的站点（未找到被禁用的配置）。")
                 return
-            bak = backup_and_write(self.repo_dir, new_text, self.cfg_file)
+            bak = _guarded_write(self, self.repo_dir, new_text, self.cfg_file)
+            if not bak:
+                return
             self.raw = new_text
             self.changed = True
             for e in targets:
@@ -4106,7 +4126,9 @@ def run_gui():
             msg += "\n".join("• %s（%s）" % (key, name) for key, name, reason in removed)
             if QMessageBox.question(self, "确认去重", msg + "\n\n确定立即写入吗？") != QMessageBox.Yes:
                 return
-            bak = backup_and_write(self.repo_dir, new_text, self.cfg_file)
+            bak = _guarded_write(self, self.repo_dir, new_text, self.cfg_file)
+            if not bak:
+                return
             self.raw = new_text
             self.entries = parse_jsonc(new_text).get("sites", []) or []
             self.modified = {}
@@ -4138,7 +4160,9 @@ def run_gui():
             except Exception as ex:
                 QMessageBox.critical(self, "错误", "修改后配置不合法，未保存：%s" % ex)
                 return
-            bak = backup_and_write(self.repo_dir, new_text, self.cfg_file)
+            bak = _guarded_write(self, self.repo_dir, new_text, self.cfg_file)
+            if not bak:
+                return
             self.changed = True
 
             # 仅对勾选了「同时删除 .py」的站点删对应 .py（先备份到 py_trash，
@@ -4225,6 +4249,11 @@ def run_gui():
                 new_text, removed = export_config_text(self.raw, keep)
             except Exception as ex:
                 QMessageBox.critical(self, "错误", "导出失败：%s" % ex)
+                return
+            try:
+                validate_config_text(new_text)  # 成品配置语法校验
+            except Exception as ex:
+                QMessageBox.critical(self, "成品配置校验失败", str(ex))
                 return
             try:
                 with open(out, "w", encoding="utf-8") as f:
@@ -4692,6 +4721,12 @@ def run_gui():
                 QMessageBox.critical(self, "错误", "分流导出失败：%s" % ex)
                 return
             try:
+                validate_config_text(res["pure_text"])   # 成品配置语法校验
+                validate_config_text(res["full_text"])
+            except Exception as ex:
+                QMessageBox.critical(self, "成品配置校验失败", str(ex))
+                return
+            try:
                 with open(pure_path, "w", encoding="utf-8") as f:
                     f.write(res["pure_text"])
                 with open(full_path, "w", encoding="utf-8") as f:
@@ -4733,9 +4768,10 @@ def run_gui():
             self.base_dir = base_dir
             self.src_repo_dir = src_repo_dir   # 来源仓库根目录（本地文件时给出，用于搬运配套）
             self.src_remote_base = None        # 远程来源配置 URL 的目录（用于下载本地配套文件）
-            self.src_text = None               # 来源原始文本（用于提取 lives/parses）
+            self.src_text = None               # 来源文本（宽松修复后，用于提取 lives/parses）
             self.src_lives = []                # 来源配置里的直播源
             self.src_parses = []               # 来源配置里的解析源
+            self._merge_note = ""              # 宽松修复 / salvage 提示
             self.plan = None
             self.rows = []
             self.result_text = ""
@@ -4844,11 +4880,12 @@ def run_gui():
             self._mirror_note = ""
             try:
                 text = read_text(path)
-                items = load_sites_from_text(text)
+                items, usable, skipped, repaired = prepare_merge_source(text)
             except Exception as ex:
                 QMessageBox.critical(self, "解析失败", str(ex))
                 return
-            self.src_text = text
+            self.src_text = usable
+            self._merge_note = self._make_merge_note(skipped, repaired)
             self._build_plan(items)
 
         def _parse_paste(self):
@@ -4859,11 +4896,12 @@ def run_gui():
             self.src_repo_dir = None
             self._mirror_note = ""
             try:
-                items = load_sites_from_text(text)
+                items, usable, skipped, repaired = prepare_merge_source(text)
             except Exception as ex:
                 QMessageBox.critical(self, "解析失败", str(ex))
                 return
-            self.src_text = text
+            self.src_text = usable
+            self._merge_note = self._make_merge_note(skipped, repaired)
             self._build_plan(items)
 
         def _parse_url(self):
@@ -4877,14 +4915,23 @@ def run_gui():
             info = {}
             try:
                 text = fetch_text_from_url(url, info=info)
-                items = load_sites_from_text(text)
+                items, usable, skipped, repaired = prepare_merge_source(text)
             except Exception as ex:
                 QMessageBox.critical(self, "解析失败", str(ex))
                 return
             if info.get("mirror"):
                 self._mirror_note = info["mirror"]
-            self.src_text = text
+            self.src_text = usable
+            self._merge_note = self._make_merge_note(skipped, repaired)
             self._build_plan(items)
+
+        @staticmethod
+        def _make_merge_note(skipped, repaired):
+            if skipped:
+                return "　⚠️ 来源格式不规范：已逐条恢复有效条目，跳过 %d 条语法错误行" % skipped
+            if repaired:
+                return "　ℹ️ 已自动修复来源里的裸串引号"
+            return ""
 
         def _build_plan(self, items):
             if not items:
@@ -4965,7 +5012,8 @@ def run_gui():
                 "来源共 %d 条：将新增 %d · 覆盖 %d · 跳过 %d　"
                 "（解析判定：重复 %d / 冲突 %d / 批次内重复 %d）%s"
                 % (len(self.rows), add, ov, sk, s["dup"], s["conflict"], s["skip"],
-                   "　🚀 直连失败，配置经镜像获取" if getattr(self, "_mirror_note", "") else ""))
+                   ("　🚀 直连失败，配置经镜像获取" if getattr(self, "_mirror_note", "") else "")
+                   + getattr(self, "_merge_note", "")))
 
         def _set_action_bulk(self, mode):
             for i in range(self.table.rowCount()):
