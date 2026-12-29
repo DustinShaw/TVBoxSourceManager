@@ -147,7 +147,7 @@ def main():
         sh([VPY, DEPLOY])
     else:
         print("\n== 5) 跳过部署冒烟（deploy.py 仅本地保留；exe 已在 dist/ 产出）==")
-    print("\n✅ build.py 全流程完成：TVBox源管家 v%s" % ver)
+    print("\n✅ build.py 全流程完成：TVBox源管家 v%s standard" % ver)
 
 
 if __name__ == "__main__":

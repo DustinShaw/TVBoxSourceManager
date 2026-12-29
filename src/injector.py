@@ -28,7 +28,7 @@ from datetime import datetime
 # 版本号：常规写作「发布日期+时间」YYMMDDHHMM（build.py 会核对日期部分=今天）；
 # 临时节假日版可直接写标记串（如“2026 国庆特别版”），build.py 检测到非 10 位数字
 # 会自动跳过日期核对并给出提示。恢复常规发版时改回 YYMMDDHHMM 即可。
-APP_VERSION = "2.2.0"        # 语义化三段式版本（major.minor.patch；exe 名「TVBox源管家 v<版本>.exe」）
+APP_VERSION = "2.2.10"        # 语义化三段式版本（major.minor.patch；exe 名「TVBox源管家 v<版本>.exe」）
                              # 历史：2026-10-10 之前用 YYMMDDHHMM 时间戳，本版起统一为三段式。
 APP_NAME = "TVBox源管家"             # 应用名（窗口标题基础名；版本号移入「关于」）
 APP_TITLE = APP_NAME            # 主窗口标题基础名（实际标题 = 仓库路径 — TVBox源管家）
@@ -721,6 +721,12 @@ def run_gui():
             else:
                 self.repo_dir = get_app_dir()
             self.cfg_file = CONFIG_NAME  # 实际使用的配置文件名（可自动识别/用户指定）
+            # 配置文件与仓库目录联动记忆：启动时先取回该仓库上次用的配置文件
+            # （_build_ui 里填进「配置文件」下拉框，load_repo 时作为优先 hint）
+            try:
+                self._cfg_pref = self._recall_cfg(self.repo_dir)
+            except Exception:
+                self._cfg_pref = ""
             self.base_dir = self.repo_dir  # 基准目录（配置文件所在目录，api/py 目录相对它解析）
             self.pending = []
             self.raw = ""
@@ -805,6 +811,13 @@ def run_gui():
             hc.addWidget(QPushButton("自动识别", clicked=self.autodetect_cfg))
             root.addLayout(hc)
             self._refresh_cfg_candidates()
+            # 回填该仓库目录上次用的配置文件（没记过则留空 = 自动识别）
+            if getattr(self, "_cfg_pref", ""):
+                try:
+                    self.ent_cfg.setCurrentText(self._cfg_pref)
+                except Exception:
+                    pass
+                self._cfg_pref = ""
 
             # ---- 顶部工具栏：动词优先 + 图标（替代原四步编号 GroupBox，去误导性编号）----
             # 按「维度」分两行，避免 13 个按钮挤成一行把窗口撑宽：
@@ -957,6 +970,37 @@ def run_gui():
             except Exception:
                 pass
 
+        def _repo_cfg_key(self, repo_dir):
+            """每个仓库目录一个 QSettings 键（md5 规范化路径，避免路径字符进键名）。"""
+            import hashlib
+            p = os.path.normcase(os.path.abspath(str(repo_dir or "")))
+            return "repo_cfg/" + hashlib.md5(p.encode("utf-8")).hexdigest()
+
+        def _remember_cfg(self, repo_dir, cfg):
+            """记住该仓库目录上次使用的配置文件（配置文件与仓库目录联动记忆）。"""
+            if not repo_dir or not cfg:
+                return
+            try:
+                QSettings("PyInjector", "PyInjector").setValue(
+                    self._repo_cfg_key(repo_dir), str(cfg))
+            except Exception:
+                pass
+
+        def _recall_cfg(self, repo_dir):
+            """取该仓库目录上次记住的配置文件；没记过或文件已不存在返回 ""（走自动识别）。"""
+            if not repo_dir:
+                return ""
+            try:
+                v = QSettings("PyInjector", "PyInjector").value(
+                    self._repo_cfg_key(repo_dir), "")
+            except Exception:
+                return ""
+            v = str(v or "").strip()
+            if not v:
+                return ""
+            p = v if os.path.isabs(v) else os.path.join(repo_dir, v)
+            return v if os.path.isfile(p) else ""
+
         def _resolve_cfg(self):
             """根据用户输入/自动识别确定配置文件。返回 (cfg, 错误信息或 None)。"""
             self.repo_dir = self.ent_repo.text().strip()
@@ -975,12 +1019,20 @@ def run_gui():
 
         # ---- T2 工作区导航：所有功能页内嵌，不再弹窗（保留 dialog 独立 exec 供测试/老路径）----
         def _nav_to(self, key):
-            """切到指定工作区页。config/probe/toolbox 延迟构建，仅构建一次并复用。"""
+            """切到指定工作区页。config/probe/toolbox 延迟构建，仅构建一次并复用。
+
+            例外：能力卡每次进入都从头开始——作废旧页（含上次/被停止的测活结果）后
+            按当前工作配置重建，避免「停止测活 → 换配置文件 → 回来还是旧结果」."""
             if not hasattr(self, "_stack"):
                 return
             if key == "inject":
                 self._stack.setCurrentIndex(0)
             else:
+                if key == "probe":
+                    cur = self._pages.get("probe")
+                    if cur is not None:
+                        self._pages.pop("probe", None)
+                        self._dispose_page(cur)
                 page = self._ensure_page(key)
                 if page is None:
                     return
@@ -1005,7 +1057,12 @@ def run_gui():
                         embedded=True, host=self)
                     dlg.finished.connect(lambda _r, d=dlg: self._on_embedded_closed("config", d))
                 elif key == "probe":
-                    items = getattr(self, "_pending_probe_items", None) or self._probe_items()
+                    # _pending_probe_items 只作为「一次性交接」：用后即清，
+                    # 否则配置变更/重建页面时还会拿着旧快照（已删除的源会幽灵般留着）。
+                    items = getattr(self, "_pending_probe_items", None)
+                    self._pending_probe_items = None
+                    if not items:
+                        items = self._probe_items()
                     if not items:
                         QMessageBox.information(
                             self, "能力卡", "当前配置没有可探测的源。")
@@ -1058,23 +1115,69 @@ def run_gui():
                     items.append((key, str(e.get("name") or key), e, api, e.get("ext")))
             return items
 
+        def _dispose_page(self, d):
+            """销毁一个内嵌页；页里还有测活在跑时先收尾——等线程自己结束再 deleteLater
+            （直接销毁正在运行的 QThread 会崩：QThread: Destroyed while thread is still running）。"""
+            if d is None:
+                return
+            w = getattr(d, "_worker", None)
+            busy = False
+            try:
+                busy = w is not None and w.isRunning()
+            except Exception:
+                busy = False
+            try:
+                fn = getattr(d, "_on_back", None)
+                if callable(fn):
+                    fn()      # 标记 _closed：worker 测完当前源即退出，迟到回调一律丢弃
+            except Exception:
+                pass
+            try:
+                self._stack.removeWidget(d)
+            except Exception:
+                pass
+            try:
+                if busy:
+                    w.finished.connect(d.deleteLater)
+                    d.hide()
+                else:
+                    d.deleteLater()
+            except Exception:
+                pass
+
         def _invalidate_pages(self, *keys):
             """配置/仓库变更后丢弃缓存的内嵌页，下次进入按新数据重建。"""
+            if "probe" in keys:
+                try:
+                    self._pending_probe_items = None
+                except Exception:
+                    pass
             for k in keys:
                 d = self._pages.pop(k, None)
                 if d is not None:
-                    try:
-                        self._stack.removeWidget(d)
-                        d.deleteLater()
-                    except Exception:
-                        pass
+                    self._dispose_page(d)
 
         def _on_embedded_closed(self, key, dlg):
-            """内嵌页关闭/返回：config 页若有改动则刷新主仓库；始终切回注入页。"""
+            """内嵌页关闭/返回：config 页若有改动则刷新主仓库；始终切回注入页。
+
+            例外：保存是从「能力卡 / 工具箱」的右键菜单触发的（当前显示的并不是 config 页），
+            此时重建当前页并留在原地，不把用户甩回注入页。"""
+            cur_key = None
+            try:
+                cur = self._stack.currentWidget()
+                for _k, _d in list(self._pages.items()):
+                    if _d is cur:
+                        cur_key = _k
+                        break
+            except Exception:
+                cur_key = None
             if key == "config" and getattr(dlg, "changed", False):
                 self._invalidate_pages("config", "probe", "toolbox")
                 self.load_repo()
                 self.log_msg("配置已更新。", "ok")
+                if cur_key in ("probe", "toolbox"):
+                    self._nav_to(cur_key)
+                    return
             self._nav_to("inject")
 
         def _repo_title(self):
@@ -1113,6 +1216,13 @@ def run_gui():
             self.load_repo()
 
         def load_repo(self):
+            # 换了/刷新/自动识别配置（含失败清空）：缓存的内嵌页都按旧配置建过，先丢弃，
+            # 下次进入按当前数据重建（能力卡必须用当前工作配置文件的源）。
+            if hasattr(self, "_invalidate_pages"):
+                try:
+                    self._invalidate_pages("config", "probe", "toolbox")
+                except Exception:
+                    pass
             cfg, err = self._resolve_cfg()
             if err:
                 self._set_status("未找到配置文件")
@@ -1140,6 +1250,8 @@ def run_gui():
             self._set_status("已加载 %s · 站点 %d 个" % (self.cfg_file, len(self.sites)))
             self.log_msg("已加载仓库：%s（配置文件 %s，现有站点 %d 个）"
                          % (self.repo_dir, self.cfg_file, len(self.sites)), "ok")
+            # 记住「这个仓库目录 → 这个配置文件」，下次选回该目录（或重启）自动沿用
+            self._remember_cfg(self.repo_dir, self.cfg_file)
 
         def choose_repo(self):
             d = QFileDialog.getExistingDirectory(self, "选择仓库根目录（含 spider 配置 json 与 py/ 目录）", self.repo_dir)
@@ -1150,6 +1262,11 @@ def run_gui():
                 except Exception:
                     pass
                 self._refresh_cfg_candidates()
+                # 配置文件与仓库目录联动：切到该目录上次记住的配置文件（没有则留空=自动识别）
+                try:
+                    self.ent_cfg.setCurrentText(self._recall_cfg(d))
+                except Exception:
+                    pass
                 if hasattr(self, "_invalidate_pages"):
                     self._invalidate_pages("config", "probe", "toolbox")
                 self.load_repo()
@@ -1818,6 +1935,10 @@ def run_gui():
             self.setWindowTitle(tagged_title("查看 / 修改 / 删除配置"))
             self.resize(1080, 700)   # 默认放大：11 列 + 两行按钮，760×500 必然要手拖
             self._build()
+            try:
+                self._sync_detect_deps()   # 初始勾选联动（提示文案 + 修饰项可用性）
+            except Exception:
+                pass
             self._refresh_table()
             # 注意：成人 / URL 检测不自动开始——两路各自带「开始/暂停/停止」按钮，
             # 由用户手动触发（见 _start_adult / _start_url）。
@@ -2024,9 +2145,29 @@ def run_gui():
             self._refresh_table()
 
         # ---- 两路检测：独立 开始 / 暂停(继续) / 停止 ----
+        def _detect_targets(self):
+            """本轮检测目标：默认跳过已禁用项；勾选「包含已禁用项」= 全量（老行为）。
+            只筛检测目标，不改配置；属性缺失（旧 mock）时按全量兜底。"""
+            cb = getattr(self, "cb_detect_disabled", None)
+            try:
+                include = bool(cb.isChecked()) if cb is not None else True
+            except Exception:
+                include = True
+            if include:
+                return list(self.entries)
+            return [e for e in self.entries if not e.get("_disabled")]
+
         def _start_adult(self):
             """开始成人/短剧内容检测（同一遍扫描，不影响 URL 检测）。"""
             if self._closed or self._scanning:
+                return
+            targets = self._detect_targets()
+            if not targets:
+                self.detect_map, self.duanju_map, self.live_map = {}, {}, {}
+                self.prog_label.setText(
+                    "成人/短剧/直播检测：无可检测站点（已跳过已禁用项）")
+                self._update_detect_ui()
+                self._refresh_table()
                 return
             self._adult_stop = False
             self._adult_paused = False
@@ -2036,12 +2177,12 @@ def run_gui():
             self.duanju_map = {}
             self.live_map = {}
             self.prog_label.setText("成人/短剧/直播检测：准备…")
-            self.prog_bar.setRange(0, len(self.entries) or 1)
+            self.prog_bar.setRange(0, len(targets) or 1)
             self.prog_bar.setValue(0)
             self._update_detect_ui()
             self._refresh_table()
             self._worker = _AdultScanWorker(
-                self, self.base_dir, self.entries,
+                self, self.base_dir, targets,
                 alt_dir=self.repo_dir, repo_dir=self.repo_dir,
                 cfg_name=self.cfg_file, allow_prompt=True,
                 deep=bool(self.cb_deep.isChecked()))
@@ -2080,6 +2221,14 @@ def run_gui():
             """开始连通性快检（不影响成人检测）。"""
             if self._closed or self._url_scanning:
                 return
+            targets = self._detect_targets()
+            if not targets:
+                self.url_map, self.url_kinds = {}, {}
+                self.url_label.setText(
+                    "连通性快检：无可检测站点（已跳过已禁用项）")
+                self._update_detect_ui()
+                self._refresh_table()
+                return
             self._url_stop = False
             self._url_paused = False
             self._url_started = True
@@ -2087,14 +2236,14 @@ def run_gui():
             self.url_map = {}
             self.url_kinds = {}   # 清上一轮的失败分类，避免残留
             self.url_label.setText("连通性快检：准备…")
-            self.url_bar.setRange(0, len(self.entries) or 1)
+            self.url_bar.setRange(0, len(targets) or 1)
             self.url_bar.setValue(0)
             self._update_detect_ui()
             self._refresh_table()
             resolved = self._adult_resolved or {}
             name_map = self._adult_name_map or {}
             self._url_worker = _UrlCheckWorker(
-                self, self.base_dir, self.entries, resolved, name_map,
+                self, self.base_dir, targets, resolved, name_map,
                 alt_dir=self.repo_dir, repo_dir=self.repo_dir,
                 cfg_name=self.cfg_file, allow_prompt=False)
             self._url_worker.progress.connect(self._on_url_progress)
@@ -2137,12 +2286,18 @@ def run_gui():
             if not self.entries:
                 QMessageBox.information(self, "提示", "当前没有站点可体检。")
                 return
+            targets = self._detect_targets()
+            if not targets:
+                QMessageBox.information(
+                    self, "提示",
+                    "没有可体检的站点：当前全是已禁用项。\n需要的话勾选「包含已禁用项」再试。")
+                return
             self._proxy_stop = False
             self._proxy_paused = False
             self._proxy_scanning = True
             self.proxy_map = {}
             self._toast("需代理筛选进行中…（可继续操作，完成后自动刷新）")
-            self._proxy_worker = _ProxyCheckWorker(self, self.entries, self.base_dir)
+            self._proxy_worker = _ProxyCheckWorker(self, targets, self.base_dir)
             self._proxy_worker.finished_map.connect(self._on_proxy_done)
             self._proxy_worker.finished.connect(self._proxy_worker.deleteLater)
             self._proxy_worker.start()
@@ -2156,14 +2311,76 @@ def run_gui():
 
         # ---- 共用检测控制（勾选类型 + 一套 开始/暂停/停止）----
         def _start_detect(self):
-            """按勾选类型启动检测；已在跑的类型不受影响，只启动未跑的。"""
+            """按勾选类型启动检测；已在跑的类型不受影响，只启动未跑的。
+            两个主项都没勾时明确提示（不再静默无反应）；深度检测/包含已禁用项只是修饰项。"""
             if self._closed:
+                return
+            msg = self._NO_DETECT_TYPE_MSG
+            if not (self.cb_adult.isChecked() or self.cb_url.isChecked()):
+                try:
+                    self._toast(msg)
+                except Exception:
+                    pass
+                try:
+                    self.prog_label.setText("成人/短剧/直播检测：" + msg)
+                    self.url_label.setText("连通性快检：" + msg)
+                except Exception:
+                    pass
+                self._sync_detect_deps()
                 return
             if self.cb_adult.isChecked() and not self._scanning:
                 self._start_adult()
             if self.cb_url.isChecked() and not self._url_scanning:
                 self._start_url()
             self._update_detect_ui()
+
+        _NO_DETECT_TYPE_MSG = (
+            "未勾选检测类型，请先勾选「成人 / 短剧 / 直播」或「连通性快检」再点「开始」"
+            "（深度检测、包含已禁用项只是修饰项，单独勾选不会启动检测）")
+
+        def _sync_detect_deps(self, *_a):
+            """勾选联动：①深度检测只在勾了「成人 / 短剧 / 直播」时可用；
+            ②包含已禁用项只在勾了任一主项时可用；③检测运行中四者全部锁定；
+            ④主项全空时提示栏变橙并说明原因；主项恢复勾选时把提示文案复位。"""
+            if getattr(self, "_closed", False):
+                return
+            any_run = bool(getattr(self, "_scanning", False)
+                           or getattr(self, "_url_scanning", False))
+            try:
+                adult_on = bool(self.cb_adult.isChecked())
+                url_on = bool(self.cb_url.isChecked())
+                any_main = adult_on or url_on
+                self.cb_adult.setEnabled(not any_run)
+                self.cb_url.setEnabled(not any_run)
+                self.cb_deep.setEnabled((not any_run) and adult_on)
+                self.cb_detect_disabled.setEnabled((not any_run) and any_main)
+            except Exception:
+                adult_on, url_on, any_main = True, True, True
+            try:
+                hl = getattr(self, "_detect_hint", None)
+                if hl is not None:
+                    if not any_main and not any_run:
+                        hl.setStyleSheet("color:%s; font-size:11px;" % (
+                            "#f0a030" if IS_DARK else "#b45309"))
+                        hl.setText("！ " + self._NO_DETECT_TYPE_MSG)
+                    else:
+                        hl.setStyleSheet("color:%s; font-size:11px;" % (
+                            "#8a919c" if IS_DARK else "#6b7280"))
+                        hl.setText(
+                            "本组是「后台批量检测」的子项，共用下方一套 开始/暂停/停止；"
+                            "深度检测配合「成人 / 短剧 / 直播」使用，"
+                            "包含已禁用项作用于所勾选的检测类型")
+            except Exception:
+                pass
+            # 主项勾回来了：把「未勾选检测类型」残留文案复位成未开始
+            try:
+                if any_main and not any_run:
+                    if "未勾选检测类型" in self.prog_label.text():
+                        self.prog_label.setText("成人/短剧/直播检测：未开始 · 勾选后点「开始」")
+                    if "未勾选检测类型" in self.url_label.text():
+                        self.url_label.setText("连通性快检：未开始 · 勾选后点「开始」")
+            except Exception:
+                pass
 
         def _pause_detect(self):
             """暂停/继续：若当前有已暂停的则全部恢复，否则暂停所有在跑的。"""
@@ -2204,11 +2421,9 @@ def run_gui():
                 self.b_detect_pause.setEnabled(any_run)
                 self.b_detect_pause.setText("继续" if any_paused else "暂停")
                 self.b_detect_stop.setEnabled(any_run)
-                self.cb_adult.setEnabled(not any_run)
-                self.cb_url.setEnabled(not any_run)
-                self.cb_deep.setEnabled(not any_run)
             except Exception:
                 pass
+            self._sync_detect_deps()
             self._set_busy(any_run)
 
         def _row_of_key(self, key):
@@ -2437,6 +2652,9 @@ def run_gui():
                 # name 列（第 0 列）单独存，宽度上限放宽到 600（内容自适应列）
                 st.setValue("cfg/namewidth",
                             min(max(self.table.columnWidth(0), 120), 600))
+                # 检测范围偏好：是否包含已禁用项（只存偏好，不改配置）
+                st.setValue("detect/include_disabled",
+                            bool(self.cb_detect_disabled.isChecked()))
             except Exception:
                 pass
 
@@ -2461,8 +2679,10 @@ def run_gui():
 
             # 检测类型勾选（共用控制前先选要跑哪些）
             # ⚠️ 命名/提示设计（2026-10-21 用户反馈：这几处让人搞不清区别）：
-            #   本组 3 个勾选框 = 「后台批量检测」的子项，共用下方一套 开始/暂停/停止，
-            #   结果写回表格列。深度检测是连通性快检的**加强模式**，不是独立功能。
+            #   前 2 个（成人/短剧/直播、连通性快检）= 主项，勾选哪个才跑哪路；
+            #   后 2 个（深度检测、包含已禁用项）= 修饰项，单独勾选不启动检测：
+            #   深度检测是**成人/短剧/直播检测**的加强项（2026-12-29 修正：旧文案错写为
+            #   「连通性快检加强模式」），仅在勾了成人检测时可用；包含已禁用项仅扩大检测范围。
             ct = QHBoxLayout()
             ct.setContentsMargins(0, 0, 0, 0)
             ct.setSpacing(14)
@@ -2483,25 +2703,46 @@ def run_gui():
             self.cb_deep = QCheckBox("深度检测（拉取直连站API内容，较慢）")
             self.cb_deep.setChecked(False)
             self.cb_deep.setToolTip(
-                "**连通性快检的加强模式**，不是独立功能——只有勾了「连通性快检」才生效。\n"
+                "**成人/短剧/直播检测的加强模式**，不是独立功能——只有勾了「成人 / 短剧 / 直播」才可用（未勾时此项置灰）。\n"
                 "对 type 0/1 直连站额外拉取 api 页面内容做关键词匹配，判定更准。\n"
                 "代价：每个直连站多一次网络请求，慢。\n"
                 "关闭时直连站仅按「站点名 + ext 字段」判定，速度快但可能漏检。\n"
                 "⚠️ 与底部「🩺 源测活」的区别：\n"
                 "   · 深度检测 = 顺便把分类判得更准；\n"
                 "   · 源测活 = 另一个工具，模拟影视仓真正加载一次，分类栏出不来 = 死源。")
+            # 第 4 个勾选框：检测范围是否包含已禁用项（默认不勾 = 跳过禁用项，省时间；
+            # 只影响检测目标，不修改配置/不禁用也不启用任何条目）。口径与「剔除失效源」一致。
+            self.cb_detect_disabled = QCheckBox("包含已禁用项")
+            self.cb_detect_disabled.setChecked(False)
+            self.cb_detect_disabled.setToolTip(
+                "检测时是否连**已禁用**的站点一起跑（成人/短剧/直播、连通性快检、需代理筛选）。\n"
+                "不勾（默认）：跳过已禁用项，省时间；这些行本轮不写结果（旧结果被清空）。\n"
+                "勾选：保持老行为，全量检测。\n"
+                "只影响检测范围，不改配置、不改禁用状态。")
+            try:
+                _dst = QSettings("PyInjector", "PyInjector")
+                self.cb_detect_disabled.setChecked(
+                    bool(_dst.value("detect/include_disabled", False, type=bool)))
+            except Exception:
+                pass
             ct.addWidget(self.cb_adult)
             ct.addWidget(self.cb_url)
             ct.addWidget(self.cb_deep)
+            ct.addWidget(self.cb_detect_disabled)
             ct.addStretch(1)
-            # 一行人话速查：把 3 个子项与 2 个易混按钮的边界直接摊开
-            _hint = QLabel(
-                "本组是「后台批量检测」的子项，共用下方一套 开始/暂停/停止；"
-                "深度检测须配合「连通性快检」使用")
-            _hint.setStyleSheet("color:%s; font-size:11px;" % ("#8a919c" if IS_DARK else "#6b7280"))
-            _hint.setWordWrap(True)
-            ct.addWidget(_hint, 1)
+            # 一行人话速查：把主项/修饰项与 2 个易混按钮的边界直接摊开（随勾选动态改写）
+            self._detect_hint = QLabel("")
+            self._detect_hint.setStyleSheet(
+                "color:%s; font-size:11px;" % ("#8a919c" if IS_DARK else "#6b7280"))
+            self._detect_hint.setWordWrap(True)
+            ct.addWidget(self._detect_hint, 1)
             detect_gv.addLayout(ct)
+            # 勾选联动：主项决定修饰项可用性；主项全空时提示栏变橙说明
+            for _cb in (self.cb_adult, self.cb_url, self.cb_deep):
+                try:
+                    _cb.toggled.connect(self._sync_detect_deps)
+                except Exception:
+                    pass
 
             self.prog_box = QWidget()
             pv = QVBoxLayout(self.prog_box)
@@ -2854,7 +3095,8 @@ def run_gui():
             #     工具箱 = 明细工具（各弹自己的窗口，出独立表）
             cheats = QLabel(
                 "<b>检测分两层：</b>"
-                "上方 3 个<b>勾选框</b>＝对主表批量快检（共用一套 开始/暂停/停止，结果写回表格列）；"
+                "上方 4 个<b>勾选框</b>＝对主表批量快检（共用一套 开始/暂停/停止，结果写回表格列）："
+                "前 2 个是<b>主项</b>（勾了才跑），后 2 个是<b>修饰项</b>（给主项加码，单独勾不启动）；"
                 "顶部「<b>🧰 工具箱</b>」工作区里的功能出明细表。"
                 "&nbsp;|&nbsp;"
                 "「<b>🔎 需代理筛选</b>」写回本表标记供过滤；"
@@ -2867,7 +3109,7 @@ def run_gui():
                 "<b>需代理筛选</b>只出<b>标记</b>"
                 "&nbsp;vs&nbsp; <b>工具箱·网络诊断</b>出<b>DNS/IP/耗时明细</b>；"
                 "&nbsp;|&nbsp;"
-                "<b>深度检测</b>＝<b>连通性快检</b>的加强模式（更准更慢），"
+                "<b>深度检测</b>＝<b>成人/短剧/直播检测</b>的加强模式（更准更慢，须勾成人检测），"
                 "<b>🩺 能力卡</b>＝真加载一次只答<b>死活</b>。"
             )
             cheats.setTextFormat(Qt.RichText)
@@ -3949,8 +4191,10 @@ def run_gui():
             判定只用明确失效信号（地址不可达 / 本地脚本缺失），**未检测的条目一律不动**，
             避免误伤好源。默认「禁用」（注释保留、可恢复），也可选「删除」。
             """
-            info = dead_source_keys(self.entries, self.url_map,
-                                    getattr(self, "file_map", None))
+            # 只统计启用项：已禁用条目本就不可用，不应混入失效名单（与「禁用」口径一致）
+            info = dead_source_keys(
+                [e for e in self.entries if not e.get("_disabled")],
+                self.url_map, getattr(self, "file_map", None))
             keys = info["keys"]
             if not keys:
                 QMessageBox.information(
@@ -4130,7 +4374,13 @@ def run_gui():
             if not bak:
                 return
             self.raw = new_text
-            self.entries = parse_jsonc(new_text).get("sites", []) or []
+            # 重建条目时保留 /* [disabled] */ 块的 _disabled 标记（不能只读 parse_jsonc，
+            # 否则禁用行会凭空消失、计数归零，后续删除对不上 key）
+            self.entries = []
+            for _obj, _dis in parse_sites_with_disabled(new_text):
+                _e2 = dict(_obj)
+                _e2["_disabled"] = _dis
+                self.entries.append(_e2)
             self.modified = {}
             self.removed_keys = set()
             self.removed_del_py = set()
@@ -4168,6 +4418,10 @@ def run_gui():
             # 仅对勾选了「同时删除 .py」的站点删对应 .py（先备份到 py_trash，
             # 若仍有其它站点引用同一 .py 则跳过）；未勾选的只删配置项、保留 .py
             del_py_keys = self.removed_keys & getattr(self, "removed_del_py", set())
+            # 写入成功 → 清空待保存标记（否则退出保护 / 能力卡「保存」按钮会误判还有改动）
+            self.modified = {}
+            self.removed_keys = set()
+            self.removed_del_py = set()
             py_deleted, py_skipped = [], []
             if del_py_keys:
                 try:
@@ -5285,6 +5539,18 @@ def run_gui():
         """HTML 转义：分类名里可能带 & < >。"""
         return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
+    _SOFT_BREAK_CHARS = "/?=_.-,"
+
+    def _probe_soft_break(s):
+        """给长串（URL 等）插入零宽断行点，避免不可断词把富文本表格撑出边框。
+
+        QLabel 里的 <table> 按「列的最小宽度」排版：一列里只要有一个超长 URL
+        无法断行，整张表就宽过控件被裁掉（实测能力卡 6 阶段里「播放地址」整列消失）。"""
+        for ch in _SOFT_BREAK_CHARS:
+            if ch in s:
+                s = s.replace(ch, ch + "\u200b")
+        return s
+
     class _ProbeWorker(QThread):
         """逐个跑源（按 type 路由 + 硬超时），不阻塞界面。"""
 
@@ -5384,11 +5650,20 @@ def run_gui():
             self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
             self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)  # Ctrl/Shift 多选：批量测活 / 批量删除
             self.table.verticalHeader().setVisible(False)
+            # 7 列必须整宽落在可视区内：不允许横向滚动条，列宽由 _fit_columns() 按视口宽分配
+            try:
+                self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+                self.table.viewport().installEventFilter(self)
+            except Exception:
+                pass
             try:
                 hh = self.table.horizontalHeader()
-                hh.setSectionResizeMode(self.P_TABS, QHeaderView.Stretch)
-                hh.setSectionResizeMode(self.P_NAME, QHeaderView.ResizeToContents)
-                hh.setSectionResizeMode(self.P_CAP, QHeaderView.ResizeToContents)
+                hh.setStretchLastSection(False)
+                hh.setMinimumSectionSize(24)
+                # 所有列 Interactive，统一交给 _fit_columns() 分配（原 TABS Stretch +
+                # NAME/CAP ResizeToContents 在窄窗口下会把列挤到界外）
+                for _c in range(7):
+                    hh.setSectionResizeMode(_c, QHeaderView.Interactive)
                 # 点击表头排序：手动触发（不开 setSortingEnabled——那会让测活中
                 # 数据一更新就整表重排，行来回跳），并配合 UserRole 锚定行↔站点
                 hh.sectionClicked.connect(self._header_sort)
@@ -5446,12 +5721,22 @@ def run_gui():
                 "可播放地址", "部分可用", "未检测",
             ])
             self.cap_filter.currentIndexChanged.connect(self._apply_filter)
+            # 未保存改动才亮起：「编辑站点 / 启用禁用 / 删除」都只改内存，需点这里写入配置
+            self.lbl_dirty = QLabel("● 未保存更改")
+            self.lbl_dirty.setStyleSheet("color:#ffc46b; font-weight:bold;")
+            self.lbl_dirty.setVisible(False)
+            self.btn_save = QPushButton("💾 保存并写入", clicked=self._act_save)
+            self.btn_save.setToolTip(
+                "对站点做了改动（编辑 / 启用禁用 / 删除）后此按钮亮起；点击把改动写入配置文件。")
+            self.btn_save.setEnabled(False)
             hb.addWidget(self.btn_start)
             hb.addWidget(self.btn_start_sel)
             hb.addWidget(self.btn_stop)
             hb.addWidget(self.cb_bad)
             hb.addWidget(QLabel("能力："))
             hb.addWidget(self.cap_filter)
+            hb.addWidget(self.btn_save)
+            hb.addWidget(self.lbl_dirty)
             hb.addStretch(1)
             self.lbl_sum = QLabel("")
             hb.addWidget(self.lbl_sum)
@@ -5533,17 +5818,21 @@ def run_gui():
             return "#6b7683" if not dark else "#9aa4b0"
 
         def _tab_html(self, names):
-            """把分类名渲染成宿主程序顶部标签栏的样子（截图红框那一排）。"""
+            """把分类名渲染成宿主程序顶部标签栏的样子（截图红框那一排）。
+
+            ⚠️ 不用 <table>：QLabel 富文本里的表格不会按控件宽度收缩，会把后面的
+            文字撑出边框；改成可换行的内联标签（&nbsp; 分隔）后整行自动折行。"""
             dark = bool(IS_DARK)
             bg = "#3a4048" if dark else "#eef2f7"
             fg = "#e6e9ed" if dark else "#2c3e50"
-            cells = "".join(
-                '<td style="background-color:%s; color:%s; padding:4px 10px;">%s</td>'
-                % (bg, fg, _probe_esc(n)) for n in names[:30])
-            more = "" if len(names) <= 30 else '<td style="padding:4px 6px;">…</td>'
-            return ('<table cellspacing="4"><tr>'
-                    '<td style="padding:4px 10px;"><b>主页</b></td>'
-                    + cells + more + "</tr></table>")
+            chips = ['<b>主页</b>']
+            for n in names[:30]:
+                chips.append(
+                    '<span style="background-color:%s; color:%s;">&nbsp;%s&nbsp;</span>'
+                    % (bg, fg, _probe_esc(n)))
+            if len(names) > 30:
+                chips.append("…")
+            return '<div style="line-height:170%%;">%s</div>' % "&nbsp; ".join(chips)
 
         def _capability_html(self, cap):
             """能力卡：六阶段状态 + 标签 + 真实检测证据。"""
@@ -5571,7 +5860,8 @@ def run_gui():
             cells = []
             for row in pyinj_capability.capability_rows(cap):
                 color = colors.get(row["status"], muted)
-                text = _probe_esc(row["text"])
+                # 长 URL/片名插入零宽断点，6 列阶段表才能按控件宽度收缩换行（不超出边框）
+                text = _probe_soft_break(_probe_esc(row["text"]))
                 cells.append(
                     '<td style="border:1px solid %s; padding:5px 8px; '
                     'vertical-align:top;"><b>%s</b><br>'
@@ -5674,9 +5964,35 @@ def run_gui():
                 QMessageBox.information(self, "提示",
                                         "“%s” %s" % (name, tgt["note"] or "无可打开的目标。"))
 
+        def _cfg_dialog(self, create=True):
+            """拿到真正能改配置的 ConfigDialog。
+
+            独立打开时 self._cfg 就是 ConfigDialog；T2 内嵌时 self._cfg 是主窗口 App
+            （App 没有 _row_of_key / del_row / save），必须向主窗口要「站点管理」内嵌页
+            （没有则按需构建），否则右键菜单的 编辑/克隆/禁用/启用/删除/保存 全部会走空
+            （用户反馈：右键删除源后点「保存并写入配置」没有执行）。"""
+            d = self._cfg
+            if d is not None and all(hasattr(d, a) for a in ("_row_of_key", "del_row", "save")):
+                return d
+            host = getattr(self, "_host", None) or d
+            pages = getattr(host, "_pages", None)
+            if isinstance(pages, dict):
+                d2 = pages.get("config")
+                if d2 is not None and hasattr(d2, "save"):
+                    return d2
+            ensure = getattr(host, "_ensure_page", None)
+            if create and callable(ensure):
+                try:
+                    d3 = ensure("config")
+                    if d3 is not None and hasattr(d3, "save"):
+                        return d3
+                except Exception:
+                    pass
+            return d
+
         def _is_disabled(self, key):
             """该站点在配置里是否已被注释禁用。"""
-            p = self._cfg
+            p = self._cfg_dialog(create=False)
             try:
                 r = p._row_of_key(key)
                 if r >= 0 and r < len(p._shown):
@@ -5685,9 +6001,117 @@ def run_gui():
                 pass
             return False
 
+        def _has_pending_changes(self):
+            """站点配置里是否还有未写入文件的改动（modified / removed_keys）。"""
+            p = self._cfg_dialog(create=False)
+            if p is None:
+                return False
+            try:
+                return bool(getattr(p, "modified", None) or getattr(p, "removed_keys", None))
+            except Exception:
+                return False
+
+        def _sync_save_btn(self):
+            """底部「💾 保存并写入」按钮：有未保存改动才可用（编辑/禁用/删除后亮起）。"""
+            dirty = self._has_pending_changes()
+            btn = getattr(self, "btn_save", None)
+            if btn is not None:
+                try:
+                    btn.setEnabled(dirty)
+                except Exception:
+                    pass
+            lbl = getattr(self, "lbl_dirty", None)
+            if lbl is not None:
+                try:
+                    lbl.setVisible(dirty)
+                except Exception:
+                    pass
+
+        def showEvent(self, ev):
+            super().showEvent(ev)
+            try:
+                self._sync_save_btn()
+            except Exception:
+                pass
+            try:
+                self._fit_columns()
+            except Exception:
+                pass
+
+        def eventFilter(self, obj, ev):
+            """表格视口尺寸变化（窗口缩放 / 出竖向滚动条）→ 重排 7 列，始终铺满且不出界。"""
+            try:
+                if obj is self.table.viewport() and ev.type() == QEvent.Resize:
+                    self._fit_columns()
+            except Exception:
+                pass
+            return super().eventFilter(obj, ev)
+
+        def _fit_columns(self):
+            """按视口宽度分配 7 列宽度：列宽之和 == 视口宽，不出现横向滚动 / 列被挤出边界。
+
+            先用内容期望宽（夹在下限/上限间），有余量给「分类标签预览」；不够时先削
+            宽列（标签预览→说明→能力标签→名称→…），极窄窗口再整体等比压缩。"""
+            t = getattr(self, "table", None)
+            if t is None:
+                return
+            try:
+                vw = int(t.viewport().width())
+            except Exception:
+                return
+            if vw < 80 or getattr(self, "_fitting", False):
+                return
+            self._fitting = True
+            try:
+                P = [self.P_NAME, self.P_VERDICT, self.P_CLASSES, self.P_TABS,
+                     self.P_VIDEOS, self.P_NOTE, self.P_CAP]
+                lo = {self.P_NAME: 90, self.P_VERDICT: 62, self.P_CLASSES: 56,
+                      self.P_TABS: 110, self.P_VIDEOS: 58, self.P_NOTE: 90,
+                      self.P_CAP: 86}
+                hi = {self.P_NAME: 220, self.P_VERDICT: 130, self.P_CLASSES: 70,
+                      self.P_TABS: 9999, self.P_VIDEOS: 76, self.P_NOTE: 240,
+                      self.P_CAP: 200}
+                need = {}
+                for c in P:
+                    try:
+                        w = int(t.sizeHintForColumn(c)) + 16
+                    except Exception:
+                        w = 100
+                    need[c] = max(lo[c], min(w, hi[c]))
+                total = sum(need.values())
+                if total <= vw:
+                    need[self.P_TABS] += vw - total      # 余量给「分类标签预览」（原 Stretch 语义）
+                else:
+                    excess = total - vw
+                    # 第一步：只压缩「弹性列」里高出下限的部分（按可压缩量等比，宽列多让）
+                    flex = [self.P_TABS, self.P_NOTE, self.P_CAP, self.P_NAME]
+                    room = sum(max(0.0, need[c] - lo[c]) for c in flex)
+                    if room > 0 and excess > 0:
+                        r = min(1.0, float(excess) / float(room))
+                        for c in flex:
+                            need[c] -= (need[c] - lo[c]) * r
+                    excess = sum(need.values()) - vw
+                    # 第二步：还不够（极窄窗口）→ 24px 绝对下限之上整体等比压缩
+                    if excess > 0:
+                        over = sum(max(0.0, need[c] - 24) for c in P)
+                        if over > 0:
+                            r2 = min(1.0, float(excess) / float(over))
+                            for c in P:
+                                if need[c] > 24:
+                                    need[c] = max(24.0, need[c] - (need[c] - 24.0) * r2)
+                # 四舍五入误差补给最后一列，保证严丝合缝（不触发横向滚动）
+                diff = vw - sum(int(need[c]) for c in P)
+                need[P[-1]] = max(24, need[P[-1]] + diff)
+                for c in P:
+                    t.setColumnWidth(c, int(need[c]))
+            except Exception:
+                pass
+            finally:
+                self._fitting = False
+
         def _act_in_parent(self, key, fn_name):
-            """把操作转交给「管理站点」对话框：它才知道怎么改配置 / 删站点。"""
-            p = self._cfg
+            """把操作转交给「站点配置」对话框（ConfigDialog）：它才知道怎么改配置 / 删站点。"""
+            p = self._cfg_dialog()
             if p is None:
                 return
             try:
@@ -5710,14 +6134,76 @@ def run_gui():
                 fn()
             except Exception as ex:
                 QMessageBox.warning(self, "操作失败", str(ex))
-            self._show_detail()
+            if fn_name == "del_row":
+                # 父表只标「待保存」并刷新自己；能力卡这里要同步把已删行摘掉，
+                # 否则那行还留在表里，再右键它点什么都会「找不到站点」。
+                try:
+                    self._drop_rows(getattr(p, "removed_keys", None))
+                except Exception:
+                    pass
+            try:
+                self._sync_save_btn()
+            except Exception:
+                pass
+            try:
+                self._show_detail()
+            except Exception:
+                pass
+
+        def _act_save(self):
+            """「保存并写入」：保存是整份配置的全局操作，不应依赖右键那一行还在不在，
+            所以不按 key 找父表行（旧实现走 _act_in_parent，行被删或换页后就静默失败）。"""
+            p = self._cfg_dialog()
+            if p is None:
+                QMessageBox.information(self, "提示", "当前没有可写入的站点配置。")
+                return
+            try:
+                p.save()
+            except Exception as ex:
+                QMessageBox.warning(self, "操作失败", str(ex))
+            try:
+                # 保存成功后环境可能已重建（内嵌页被丢弃 / 配置页清空待保存标记）
+                self._sync_save_btn()
+            except Exception:
+                pass
+            try:
+                self._show_detail()
+            except Exception:
+                pass
+
+        def _drop_rows(self, keys):
+            """把给定 key 的行从能力卡表格、items、结果地图里摘掉（删除后保持界面与配置一致）。"""
+            ks = {str(k) for k in (keys or []) if str(k)}
+            if not ks:
+                return 0
+            n = 0
+            for r in range(self.table.rowCount() - 1, -1, -1):
+                if self._key_at(r) in ks:
+                    try:
+                        self.table.removeRow(r)
+                    except Exception:
+                        pass
+                    n += 1
+            if n:
+                self.items = [it for it in self.items if str(it[0]) not in ks]
+                self._key2idx = dict((it[0], i) for i, it in enumerate(self.items))
+                for k in ks:
+                    self.results.pop(k, None)
+                    self.is_py_map.pop(k, None)
+                    self._row_level.pop(k, None)
+                try:
+                    self._apply_filter()
+                    self._update_sel_btn()
+                except Exception:
+                    pass
+            return n
 
         def _act_del_selected(self):
             """批量删除：把能力卡里选中的多行同步到父表，再复用父表的 del_row 确认流程。"""
             keys = self._selected_keys()
             if not keys:
                 return
-            p = self._cfg
+            p = self._cfg_dialog()
             if p is None or not hasattr(p, "del_row"):
                 return
             ptable = getattr(p, "table", None)
@@ -5746,7 +6232,18 @@ def run_gui():
                 p.del_row()   # 父表内部按 selectionModel().selectedRows() 批量处理 + 确认
             except Exception as ex:
                 QMessageBox.warning(self, "操作失败", str(ex))
-            self._show_detail()
+            try:
+                self._drop_rows(getattr(p, "removed_keys", None))
+            except Exception:
+                pass
+            try:
+                self._sync_save_btn()
+            except Exception:
+                pass
+            try:
+                self._show_detail()
+            except Exception:
+                pass
 
         def _ctx_menu(self, pos):
             """右键菜单：查看/修改配置、打开 .py、打开目录、禁用/启用、删除。"""
@@ -5801,7 +6298,7 @@ def run_gui():
             else:
                 menu.addAction("🗑 删除该站点…", lambda: self._act_in_parent(key, "del_row"))
             menu.addSeparator()
-            menu.addAction("💾 保存并写入配置", lambda: self._act_in_parent(key, "save"))
+            menu.addAction("💾 保存并写入配置", self._act_save)
             try:
                 menu.exec(self.table.viewport().mapToGlobal(pos))
             except Exception:
@@ -5812,14 +6309,24 @@ def run_gui():
 
         # ---- 流程 ----
         def _selected_keys(self):
-            """当前选中的行对应的 key 列表（可能为空）。"""
+            """当前选中的**可见**行对应的 key 列表（可能为空）。
+
+            ⚠️ 筛选（「只看死源/异常」、能力筛选）用 setRowHidden 隐行，Qt 的
+            selectAll()/Shift 范围选择仍会把隐藏行算进选中——必须过滤隐藏行，
+            否则右键删除会把这些看不见的活源一起带进删除清单。"""
             try:
                 rows = self.table.selectionModel().selectedRows()
             except Exception:
                 return []
             keys = []
             for idx in rows:
-                k = self._key_at(idx.row())
+                r = idx.row()
+                try:
+                    if self.table.isRowHidden(r):
+                        continue
+                except Exception:
+                    pass
+                k = self._key_at(r)
                 if k is not None:
                     keys.append(k)
             # 去重保序
@@ -5895,6 +6402,8 @@ def run_gui():
             self.lbl_sum.setText("正在停止…（当前源测完即止）")
 
         def _on_progress(self, done, total, name):
+            if getattr(self, "_closed", False):
+                return
             try:
                 self.prog.setMaximum(max(1, total))
                 self.prog.setValue(done)
@@ -5905,12 +6414,16 @@ def run_gui():
             self.lbl_sum.setText("正在测：%s" % name)
 
         def _on_item(self, key, name, res, is_py):
+            # 页已被丢弃/作废（换配置、重新进入能力卡）：迟到的结果一律丢弃，
+            # 不写旧页，也不把旧配置的检测写进新的新鲜度历史。
+            if getattr(self, "_closed", False):
+                return
             self.results[key] = res
             self.is_py_map[key] = bool(is_py)
             # 新鲜度历史：每个测活结果记一条（只标注，不改配置）
             # items 元素为 (key, name, entry, api, ext)；历史桶挂在父窗口 ConfigDialog
             try:
-                _p = self._cfg
+                _p = self._cfg_dialog()
                 _bucket = getattr(_p, "_fresh_bucket", None)
                 _e = next((t[2] for t in self.items if str(t[0]) == str(key)), None)
                 if _bucket is not None and _e is not None:
@@ -5944,6 +6457,8 @@ def run_gui():
             self._show_detail()
 
         def _on_done(self):
+            if getattr(self, "_closed", False):
+                return
             self._worker = None
             self.btn_start.setEnabled(True)
             self.btn_stop.setEnabled(False)
@@ -5955,7 +6470,7 @@ def run_gui():
                 pass
             # 新鲜度历史落盘 + 刷新父窗口主表（标注列）
             try:
-                _p = self._cfg
+                _p = self._cfg_dialog(create=False)
                 if _p is not None and hasattr(_p, "_save_fresh_store"):
                     _p._save_fresh_store()
                     _p._refresh_table()
@@ -5963,6 +6478,10 @@ def run_gui():
                 pass
             self._update_sel_btn()
             self._summary()
+            try:
+                self._fit_columns()      # 结果文字变长后按新内容重排（仍保证不出界）
+            except Exception:
+                pass
 
         def _summary(self):
             ok = bad = err = 0
@@ -6017,6 +6536,18 @@ def run_gui():
                     self.table.setRowHidden(r, hide)
                 except Exception:
                     pass
+                if hide:
+                    # 隐藏行同时取消选中，避免残留的隐藏选中污染「测活选中(N)」/右键删除
+                    try:
+                        self.table.selectionModel().select(
+                            self.table.model().index(r, 0),
+                            QItemSelectionModel.Deselect | QItemSelectionModel.Rows)
+                    except Exception:
+                        pass
+            try:
+                self._update_sel_btn()
+            except Exception:
+                pass
 
         def _on_back(self):
             """内嵌「返回」与独立关窗共用的收尾：停线程、退订、落盘新鲜度。"""
@@ -6029,7 +6560,7 @@ def run_gui():
                 pass
             # 中途关窗也把已测出的新鲜度历史落盘
             try:
-                _p = self._cfg
+                _p = self._cfg_dialog(create=False)
                 if _p is not None and hasattr(_p, "_save_fresh_store"):
                     _p._save_fresh_store()
                     _p._refresh_table()
@@ -6054,15 +6585,47 @@ def run_gui():
     # 只读检测，不改配置；用「页选择 + 显隐」实现分页（不引入 QTabWidget，
     # 便于沿用既有 Mock-Qt 测试的控件白名单）。
     # ------------------------------------------------------------------
+    class _SortItem(QTableWidgetItem):
+        """结果表单元格：带自定义排序键（数值 / 等级按语义排，而非字典序）。"""
+
+        def __init__(self, text, sort_key):
+            super().__init__(text)
+            self._sk = sort_key
+
+        def __lt__(self, other):
+            try:
+                return self._sk < other._sk
+            except Exception:
+                return self.text() < other.text()
+
+    def _result_sort_key(val, kind):
+        """按列类型求排序键：num→float（空/非法排最后）；dict→等级映射；其余→小写文本。"""
+        s = str(val)
+        if kind == "num":
+            try:
+                return float(s)
+            except Exception:
+                return float("inf")
+        if isinstance(kind, dict):
+            return kind.get(s, (max(kind.values()) + 1) if kind else 0)
+        return s.lower()
+
+    _SPEED_SORT = {1: {"是": 0, "否": 1, "—": 2},
+                   2: {"优": 0, "良": 1, "中": 2, "差": 3},
+                   3: "num", 5: "num"}
+    _NET_SORT = {2: {"是": 0, "": 1}, 5: "num"}
+
     class _ToolRunWorker(QThread):
         """工具箱通用后台任务：把一项「逐条处理」的检测放到子线程里跑，
-        逐条回传进度，避免界面卡死（用户反馈：检测中像程序死了）。
+        逐条回传进度与结果，避免界面卡死（用户反馈：检测中像程序死了）。
 
         job(i, entry) -> 该条结果（可为 None 表示跳过）；
         entry_name(entry) -> 进度条上显示的站点名。
-        结果通过 finished_rows 整体回传（list），进度用 progress 回传。"""
+        row_ready 每算完一条立即回传（key, row）供结果表实时追加；
+        finished_rows 仍整体回传（list），进度用 progress 回传。"""
 
         progress = Signal(int, int, str)   # 已完成, 总数, 当前条目名
+        row_ready = Signal(str, object)    # 单条结果（条目 key, 结果行）——实时逐行展示
         finished_rows = Signal(list)       # 结果行列表
         failed = Signal(str)               # 异常信息
 
@@ -6092,6 +6655,11 @@ def run_gui():
                         r = self.job(i, e)
                         if r is not None:
                             rows.append(r)
+                            try:
+                                _k = str(e.get("key") or "") if isinstance(e, dict) else ""
+                                self.row_ready.emit(_k, r)
+                            except Exception:
+                                pass
                     except Exception:
                         pass
             except Exception as ex:
@@ -6229,6 +6797,7 @@ def run_gui():
             self._run_worker = None       # 当前正在跑的工具任务（通用 worker）
             self._page_bars = {}          # 页名 -> (进度条, 状态标签)，各页独立视觉反馈
             self._tool_buttons = []       # 各页「开始」按钮（检测中统一禁用）
+            self._result_tables = {}      # 检测中心结果表：页名 -> {table, del_btn, spec, running}
             self.sect_text = ""           # 分区管理：当前内存中的配置文本
             self._sect_views = {}         # 分区名 -> {"table":…, "btns":[…]}
             self._sect_rows = {}          # 分区名 -> [(obj, disabled), …]
@@ -6239,7 +6808,8 @@ def run_gui():
             root = QVBoxLayout(self)
             tip = QLabel(
                 "把「分类识别 / JAR 检查 / 检测中心（测速·网络诊断）/ 直播表转换 / 诊断报告 / "
-                "上传到电视/盒子 / 分区管理」集中在这里。除「分区管理」外均为<b>只读检测</b>，"
+                "上传到电视/盒子 / 分区管理」集中在这里。除「分区管理」与<b>检测中心结果</b>"
+                "（完成后可多选删除并写回配置，先备份）外均为<b>只读检测</b>，"
                 "不改动你的配置（上传页只读本机文件、只往设备写入）。"
                 "<br><b>与主窗口的区别：</b>这里出<b>明细表</b>，供逐项查原因；"
                 "主窗口的勾选项做<b>批量快检</b>，结果直接写回表格列。"
@@ -6387,11 +6957,13 @@ def run_gui():
             self._status(text)
 
         def _run_tool(self, page_key, items, job, name_of, on_done, fmt="0 / %d",
-                      raw_fmt=False):
+                      raw_fmt=False, on_row=None):
             """通用：在后台线程跑一项逐条检测，带进度反馈；完成后回调 on_done(rows)。
 
             fmt 默认是带一个 %d 的格式串（用于「已完成 / 总数」）；
             raw_fmt=True 时 fmt 为纯文字（不参与格式化，如「转换中…」）。
+            on_row 非空时：结果表登记为「实时表」——运行中逐条追加（禁排序/禁选择），
+            结束后才开放表头排序与多选删除。
             同一时刻只允许一个工具任务；运行中禁用所有「开始」按钮。"""
             if self._run_worker is not None:
                 QMessageBox.information(self, "提示", "已有检测在进行中，请稍候…")
@@ -6404,6 +6976,8 @@ def run_gui():
             self._set_tool_buttons(False)
             label = fmt if raw_fmt else (fmt % len(items))
             self._progress_start(page_key, len(items), label)
+            if on_row is not None:
+                self._result_run_start(page_key)
 
             def _name(e):
                 try:
@@ -6424,12 +6998,23 @@ def run_gui():
                     self._progress_fail(page_key, "处理结果失败：%s" % ex)
                 finally:
                     self._finish_tool()
+                    if on_row is not None:
+                        self._result_run_end(page_key)
 
             def _on_fail(msg):
                 self._progress_fail(page_key, "检测异常：%s" % msg)
                 self._finish_tool()
+                if on_row is not None:
+                    self._result_run_end(page_key)
 
             w.progress.connect(_on_prog)
+            if on_row is not None:
+                def _on_row(key, row):
+                    try:
+                        on_row(key, row)
+                    except Exception:
+                        pass
+                w.row_ready.connect(_on_row)
             w.finished_rows.connect(_on_rows)
             w.failed.connect(_on_fail)
             w.finished.connect(w.deleteLater)
@@ -6438,6 +7023,8 @@ def run_gui():
         def _finish_tool(self):
             self._run_worker = None
             self._set_tool_buttons(True)
+            for _pk in list(getattr(self, "_result_tables", {}) or {}):
+                self._update_del_btn(_pk)
 
         def _set_tool_buttons(self, enabled):
             """检测进行中禁用各页「开始」按钮（防重复触发）。"""
@@ -6446,6 +7033,192 @@ def run_gui():
                     b.setEnabled(enabled)
                 except Exception:
                     pass
+
+        # ---- 检测中心结果表：实时追加 / 完成后排序 / 多选删除 ----
+        def _mk_result_table(self, page_key, headers, parent_layout):
+            """建「实时结果表」并登记：运行中禁排序禁选择，结束后开放。"""
+            t = self._mk_table(headers, parent_layout)
+            try:
+                t.setSortingEnabled(False)
+                t.setSelectionMode(QAbstractItemView.NoSelection)
+                t.itemSelectionChanged.connect(
+                    lambda pk=page_key: self._update_del_btn(pk))
+            except Exception:
+                pass
+            self._result_tables[page_key] = {
+                "table": t, "del_btn": None, "spec": {}, "running": False}
+            return t
+
+        def _bind_result_actions(self, page_key, del_btn, spec):
+            cfg = self._result_tables.get(page_key)
+            if not cfg:
+                return
+            cfg["del_btn"] = del_btn
+            cfg["spec"] = spec or {}
+            try:
+                del_btn.clicked.connect(
+                    lambda _c=False, pk=page_key: self._delete_result_selected(pk))
+                del_btn.setEnabled(False)
+            except Exception:
+                pass
+
+        def _result_run_start(self, page_key):
+            cfg = self._result_tables.get(page_key)
+            if not cfg:
+                return
+            t = cfg["table"]
+            cfg["running"] = True
+            try:
+                t.setSortingEnabled(False)
+                t.setRowCount(0)
+                t.setSelectionMode(QAbstractItemView.NoSelection)
+            except Exception:
+                pass
+            self._update_del_btn(page_key)
+
+        def _append_result_row(self, page_key, key, row):
+            cfg = self._result_tables.get(page_key)
+            if not cfg:
+                return
+            t = cfg["table"]
+            spec = cfg.get("spec") or {}
+            r = t.rowCount()
+            try:
+                t.insertRow(r)
+            except Exception:
+                return
+            for c, val in enumerate(row):
+                kind = spec.get(c, "text")
+                it = _SortItem(str(val), _result_sort_key(val, kind))
+                if c == 0:
+                    try:
+                        it.setData(Qt.UserRole, str(key or ""))
+                    except Exception:
+                        pass
+                t.setItem(r, c, it)
+
+        def _result_run_end(self, page_key):
+            cfg = self._result_tables.get(page_key)
+            if not cfg:
+                return
+            cfg["running"] = False
+            t = cfg["table"]
+            try:
+                t.resizeColumnsToContents()
+            except Exception:
+                pass
+            try:
+                t.setSortingEnabled(True)          # 完成后才允许点表头排序
+                t.setSelectionMode(QAbstractItemView.ExtendedSelection)
+            except Exception:
+                pass
+            self._update_del_btn(page_key)
+
+        def _selected_result_keys(self, page_key):
+            cfg = self._result_tables.get(page_key)
+            if not cfg:
+                return []
+            t = cfg["table"]
+            keys = []
+            try:
+                rows = sorted({idx.row() for idx in t.selectionModel().selectedRows()})
+            except Exception:
+                rows = []
+            for r in rows:
+                it = t.item(r, 0)
+                k = str(it.data(Qt.UserRole) or "") if it is not None else ""
+                if k and k not in keys:
+                    keys.append(k)
+            return keys
+
+        def _update_del_btn(self, page_key):
+            cfg = self._result_tables.get(page_key)
+            if not cfg:
+                return
+            btn = cfg.get("del_btn")
+            if btn is None:
+                return
+            n = len(self._selected_result_keys(page_key))
+            ok = n > 0 and not cfg.get("running") and self._run_worker is None
+            try:
+                btn.setEnabled(ok)
+                btn.setText(("🗑 删除选中 (%d)" % n) if n else "🗑 删除选中")
+            except Exception:
+                pass
+
+        def _delete_result_selected(self, page_key):
+            cfg = self._result_tables.get(page_key)
+            if not cfg:
+                return
+            if cfg.get("running") or self._run_worker is not None:
+                self._status("检测进行中，结果暂不可操作；请等检测完成后再删除。")
+                return
+            keys = self._selected_result_keys(page_key)
+            if not keys:
+                QMessageBox.information(
+                    self, "提示",
+                    "请先在结果表里选中要删除的站点（Ctrl / Shift 可多选）。")
+                return
+            self._delete_site_keys_from_cfg(keys, page_key=page_key, table=cfg["table"])
+
+        def _delete_site_keys_from_cfg(self, keys, page_key=None, table=None):
+            """把选中 key 的站点从当前 py.json 删除：自动备份、校验、同步主窗口重载。
+            不删除 .py 文件；返回实际删除条数。"""
+            keys = [str(k) for k in (keys or []) if str(k)]
+            if not keys or self._run_worker is not None:
+                return 0
+            prev = "\n".join("• " + k for k in keys[:12])
+            if len(keys) > 12:
+                prev += "\n… 等共 %d 个" % len(keys)
+            if QMessageBox.question(
+                    self, "确认删除",
+                    "将从 %s 删除以下 %d 个站点（先自动备份；不删除 .py 文件）：\n\n%s\n\n确定继续吗？"
+                    % (os.path.basename(self.cfg_file or CONFIG_NAME), len(keys), prev)
+            ) != QMessageBox.Yes:
+                return 0
+            try:
+                with open(self._cfg_path(), encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except Exception as ex:
+                QMessageBox.critical(self, "错误", "读取配置失败：%s" % ex)
+                return 0
+            new_text, deleted, errors = text, [], []
+            for k in keys:
+                try:
+                    new_text, _obj = delete_site(new_text, k)
+                    deleted.append(k)
+                except Exception as ex:
+                    errors.append(str(ex))
+            if not deleted:
+                QMessageBox.warning(self, "失败", "未删除任何站点：\n" + "\n".join(errors))
+                return 0
+            try:
+                bak = backup_and_write(self.repo_dir, new_text, self.cfg_file)
+            except Exception as ex:
+                QMessageBox.critical(self, "错误", "写入配置失败：%s" % ex)
+                return 0
+            self.sect_text = new_text
+            ds = set(deleted)
+            self.entries = [e for e in self.entries if str(e.get("key", "")) not in ds]
+            if table is not None:
+                try:
+                    for r in range(table.rowCount() - 1, -1, -1):
+                        it = table.item(r, 0)
+                        if it is not None and str(it.data(Qt.UserRole) or "") in ds:
+                            table.removeRow(r)
+                except Exception:
+                    pass
+            self._sync_parent_cfg(new_text)       # 同步主窗口重新加载配置
+            if page_key:
+                self._update_del_btn(page_key)
+            msg = "已从 %s 删除 %d 个站点（备份 %s，未删 .py）" % (
+                os.path.basename(self.cfg_file or CONFIG_NAME), len(deleted),
+                os.path.basename(bak))
+            self._status(msg)
+            if errors:
+                QMessageBox.warning(self, "部分未找到",
+                                    "以下站点未找到（未删除）：\n" + "\n".join(errors))
+            return len(deleted)
 
         def _switch_detect_mode(self, idx):
             """检测中心内切换子模式：只显隐两个子页，不影响各自的表格与 worker。"""
@@ -6574,13 +7347,19 @@ def run_gui():
             h = QHBoxLayout()
             h.addWidget(QLabel("多次采样取延迟（截尾加权均值防误杀）+ 前 1KB 真实下载判活。"))
             h.addStretch(1)
+            self.b_del_speed = QPushButton("🗑 删除选中")
+            self.b_del_speed.setToolTip(
+                "检测完成后可用：在结果表里 Ctrl / Shift 多选后删除这些站点（从 py.json 摘除，"
+                "先自动备份；不删除 .py 文件）")
+            h.addWidget(self.b_del_speed)
             b = QPushButton("▶ 开始测速", clicked=self._run_speed)
             self._tool_buttons.append(b)
             h.addWidget(b)
             v.addLayout(h)
             self._mk_progress(v, "speed")
-            self.t_speed = self._mk_table(
-                ["站点", "可达", "质量", "延迟ms", "方式", "状态码", "备注"], v)
+            self.t_speed = self._mk_result_table(
+                "speed", ["站点", "可达", "质量", "延迟ms", "方式", "状态码", "备注"], v)
+            self._bind_result_actions("speed", self.b_del_speed, _SPEED_SORT)
 
         def _run_speed(self):
             targets = []
@@ -6606,13 +7385,16 @@ def run_gui():
                         str(best.get("status") if best.get("status") is not None else ""),
                         r.get("note", ""))
 
+            def on_row(key, row):
+                self._append_result_row("speed", key, row)
+
             def done(rows):
-                self._fill_table(self.t_speed, rows)
                 okn = sum(1 for r in rows if r[1] == "是")
                 self._progress_done(
                     "speed", "测速完成：共 %d 个源，可达 %d 个。" % (len(rows), okn))
 
-            self._run_tool("speed", targets, job, None, done, fmt="0 / %d")
+            self._run_tool("speed", targets, job, None, done, fmt="0 / %d",
+                           on_row=on_row)
 
         # ---- 网络诊断页 ----
         def _build_net(self, page):
@@ -6628,8 +7410,14 @@ def run_gui():
             self.proxy_ctl = _ProxyControls(
                 v, on_verify_note=lambda ok, note: self._status(note))
             self._mk_progress(v, "net")
-            self.t_net = self._mk_table(
-                ["站点", "结论", "需代理", "域名", "IP", "耗时ms", "备注"], v)
+            self.b_del_net = QPushButton("🗑 删除选中")
+            self.b_del_net.setToolTip(
+                "诊断完成后可用：在结果表里 Ctrl / Shift 多选后删除这些站点（从 py.json 摘除，"
+                "先自动备份；不删除 .py 文件）")
+            v.addWidget(self.b_del_net)
+            self.t_net = self._mk_result_table(
+                "net", ["站点", "结论", "需代理", "域名", "IP", "耗时ms", "备注"], v)
+            self._bind_result_actions("net", self.b_del_net, _NET_SORT)
 
         def _run_net(self):
             targets = []
@@ -6655,15 +7443,18 @@ def run_gui():
                         str(first.get("latency_ms") if first.get("latency_ms") is not None else ""),
                         r.get("note", ""))
 
+            def on_row(key, row):
+                self._append_result_row("net", key, row)
+
             def done(rows):
-                self._fill_table(self.t_net, rows)
                 px = sum(1 for r in rows if r[2] == "是")
                 via = "经代理" if pyinj_proxy.get_active() else "直连"
                 self._progress_done(
                     "net", "网络诊断完成（%s）：共 %d 个源，疑似需代理 %d 个。"
                            % (via, len(rows), px))
 
-            self._run_tool("net", targets, job, None, done, fmt="0 / %d")
+            self._run_tool("net", targets, job, None, done, fmt="0 / %d",
+                           on_row=on_row)
 
         # ---- 直播表转换页 ----
         def _build_plist(self, page):
@@ -7366,7 +8157,9 @@ def run_gui():
             return e
 
         def _sync_parent_cfg(self, new_text):
-            """把新配置文本同步回主窗口，防止它之后写盘时覆盖本次改动。"""
+            """把新配置文本同步回主窗口并重新加载，防止它之后写盘时覆盖本次改动。
+            同时丢弃主窗口缓存的「站点管理 / 能力卡」内嵌页（下次进入按新配置重建）；
+            不丢弃 toolbox 自身（当前页）。"""
             p = self.parent()
             try:
                 if p is not None and hasattr(p, "raw"):
@@ -7377,6 +8170,12 @@ def run_gui():
             if callable(fn):
                 try:
                     fn()
+                except Exception:
+                    pass
+            inv = getattr(p, "_invalidate_pages", None)
+            if callable(inv):
+                try:
+                    inv("config", "probe")
                 except Exception:
                     pass
 

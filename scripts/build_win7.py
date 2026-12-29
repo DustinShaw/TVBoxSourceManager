@@ -150,7 +150,7 @@ def main():
         sh([VPY, DEPLOY])
     else:
         print("\n== 6) 跳过部署冒烟（deploy_win7.py 仅本地保留；exe 已在 dist/ 产出）==")
-    print("\n✅ build_win7.py 全流程完成：TVBox源管家 v%s-Win7" % ver)
+    print("\n✅ build_win7.py 全流程完成：TVBox源管家 v%s For Win7" % ver)
 
 
 if __name__ == "__main__":

@@ -884,7 +884,12 @@ def _insert_field_in_span(seg, field, new_val):
 
 
 def delete_site(text, key):
-    """按 key 删除一个站点条目，返回 (新文本, 被删条目 dict)。保留注释。"""
+    """按 key 删除一个站点条目，返回 (新文本, 被删条目 dict)。保留注释。
+
+    同时支持活动条目与 /* [disabled] */ 注释块内的禁用条目：
+      · 活动条目：手术式删除（保留相邻注释）；
+      · 禁用条目：整块移除，并重建 sites 数组体（与 enable/disable 同一口径，
+        避免注释块留下的悬空逗号）。"""
     spans = parse_site_spans(text)
     for s, e, obj in spans:
         if obj.get("key") == key:
@@ -905,17 +910,35 @@ def delete_site(text, key):
             else:
                 new_text = text[:s] + text[e:]
             return new_text, obj
+    tokens = _parse_site_tokens(text)
+    removed = None
+    for t in tokens:
+        if t["kind"] == "disabled" and t["obj"].get("key") == key:
+            removed = t
+            break
+    if removed is not None:
+        tokens = [t for t in tokens if t is not removed]
+        start, close = find_sites_close(text)
+        new_body = _rebuild_sites_body(tokens)
+        return text[:start] + new_body + text[close:], removed["obj"]
     raise ValueError("未找到 key=%s 的站点" % key)
 
 
 def update_site(text, key, field, value):
-    """按 key 修改某字段，返回 (新文本, 原条目 dict)。保留注释。"""
+    """按 key 修改某字段，返回 (新文本, 原条目 dict)。保留注释。
+    支持活动条目与 /* [disabled] */ 注释块内的禁用条目（改块内对象文本）。"""
     if field not in ALL_FIELDS:
         raise ValueError("不支持的字段：%s（可选 %s）" % (field, "/".join(ALL_FIELDS)))
     spans = parse_site_spans(text)
     for s, e, obj in spans:
         if obj.get("key") == key:
             return set_field_in_span(text, s, e, field, value), obj
+    for bstart, bend, obj, obj_text in _find_disabled_blocks(text):
+        if obj.get("key") == key:
+            rel = text.find(obj_text, bstart, bend)
+            if rel >= 0:
+                return (set_field_in_span(text, rel, rel + len(obj_text), field, value),
+                        obj)
     raise ValueError("未找到 key=%s 的站点" % key)
 
 

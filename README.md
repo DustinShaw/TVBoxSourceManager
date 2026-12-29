@@ -61,10 +61,11 @@ TVBox源管家是一款**结构化配置管理桌面工具**，用于批量维�
 
 | 文件 | 适用系统 |
 | --- | --- |
-| `TVBox源管家 v2.2.0.exe` | Windows 10+（Qt6，本版） |
-| `TVBox源管家 v2.1.1-Win7.exe` | Windows 7（Qt5，最新 Win7 版） |
+| `TVBox.v2.2.10.exe`（标准版） | Windows 10+（Qt6，本版） |
+| `TVBox.v2.2.10-Win7.exe`（Win7 版） | Windows 7（Qt5，本版） |
 
-> 本版（v2.2.0）仅发布通用版（Release 资产名去掉中文空格：`TVBox.v2.2.0.exe`）；Win7 版最新为 v2.1.1（`TVBox.v2.1.1-Win7.exe`）。
+> 本版（v2.2.10）双版本同时发布：标准版 `TVBox.v2.2.10.exe`（Win10+/Qt6）、Win7 版 `TVBox.v2.2.10-Win7.exe`（Win7/Qt5）。  
+> 📌 **本地产物命名（自 v2.2.1 起）**：标准版 `TVBox源管家 v<版本> standard.exe`、Win7 版 `TVBox源管家 v<版本> For Win7.exe`；Release 资产名不含中文与空格，用 `TVBox.v<版本>.exe` / `TVBox.v<版本>-Win7.exe`。
 
 ## 🚀 快速开始
 
@@ -107,7 +108,7 @@ python scripts/build.py         # 标准版（需要 PySide6）
 python scripts/build_win7.py    # Win7 版（需要 PySide2）
 ```
 
-版本号统一在 `injector.py` 顶部 `APP_VERSION` 定义，采用语义化三段式 `major.minor.patch`（如 `v2.2.0`）；构建脚本据此命名产物并做一致性核对。从 v2.0.0 起具备双版本构建能力；常规只发通用版（Qt6），Win7 版（Qt5）按需构建（本版仅通用版）。
+版本号统一在 `injector.py` 顶部 `APP_VERSION` 定义，采用语义化三段式 `major.minor.patch`（如 `v2.2.0`）；构建脚本据此命名产物并做一致性核对。从 v2.0.0 起具备双版本构建能力；常规只发通用版（Qt6），Win7 版（Qt5）按需构建（本版双版本齐发）。
 
 ## 📄 许可证
 
