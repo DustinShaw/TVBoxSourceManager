@@ -1,8 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
-# Windows 7 版打包配置（与 PyInjector.spec 同源，只换 Qt 绑定与输出名）
+# Windows 7 32 位版打包配置（Python 3.7 win32 + PySide2 32 位；与 64 位 spec 隔离构建目录）
 #
-# 用法（必须用 Python 3.9 环境跑，否则打出来还是 Win10+ 的 exe）：
-#   <py39> -m PyInstaller PyInjector-win7.spec
+# 用法（必须用 32 位 Python 3.7 环境跑；3.8 起需 KB2533623 加载 .pyd，3.9 起还依赖 Win8+ API-Set，Win7 起不来）：
+#   <py37_x86> -m PyInstaller PyInjector-win7-x86.spec --distpath dist/win7_x86 --workpath build/PyInjector-win7-x86
 #
 # 为什么 Win7 版要单独一份 spec：
 #   PySide2/Qt5 与 PySide6/Qt6 的模块名、DLL 完全不同，hiddenimports 也得跟着换；
@@ -67,16 +67,16 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='TVBox源管家Win7',
+    name='TVBox源管家Win7x86',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
     upx_exclude=[],
     runtime_tmpdir=None,
-    # Win7 上控制台窗口隐藏更容易出问题，保留 console=True 便于出错时把报错贴回来；
-    # 正式分发可将 console=False。
-    console=True,
+    # 纯图形界面：走窗口子系统，双击 exe 不弹控制台黑框（2026-12-30）。
+    # 测活子进程（--pyinj-probe-worker）经 stdout 管道回传，CREATE_NO_WINDOW 已设，不受影响。
+    console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

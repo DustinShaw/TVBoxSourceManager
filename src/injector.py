@@ -28,7 +28,7 @@ from datetime import datetime
 # 版本号：常规写作「发布日期+时间」YYMMDDHHMM（build.py 会核对日期部分=今天）；
 # 临时节假日版可直接写标记串（如“2026 国庆特别版”），build.py 检测到非 10 位数字
 # 会自动跳过日期核对并给出提示。恢复常规发版时改回 YYMMDDHHMM 即可。
-APP_VERSION = "2.2.10"        # 语义化三段式版本（major.minor.patch；exe 名「TVBox源管家 v<版本>.exe」）
+APP_VERSION = "2.2.16"        # 语义化三段式版本（major.minor.patch；exe 名「TVBox源管家 v<版本>.exe」）
                              # 历史：2026-10-10 之前用 YYMMDDHHMM 时间戳，本版起统一为三段式。
 APP_NAME = "TVBox源管家"             # 应用名（窗口标题基础名；版本号移入「关于」）
 APP_TITLE = APP_NAME            # 主窗口标题基础名（实际标题 = 仓库路径 — TVBox源管家）
@@ -109,6 +109,35 @@ QGroupBox { font-weight:bold; color:#cdd3da; border:1px solid #3c424b;
 QGroupBox::title { subcontrol-origin: margin; left:10px; padding:0 4px; color:#7fb0e0; }
 QListWidget, QPlainTextEdit { border:1px solid #3c424b; border-radius:6px; background:#1f2329; color:#e6e9ed; }
 """
+
+# ---- 内联语义色板（随系统深浅色切换）----
+# 表格前景、状态标签等内联样式不走 QSS，必须显式给出深色版：浅色模式沿用原配色；
+# 深色模式统一提亮一档，保证在深底 #1f2329 / 交替行 #262b32 上对比度 ≥ 4.5
+# （原先直接复用浅色前景，红/绿/蓝/紫在深底上仅 2.7~3.1，阅读吃力）。
+_FG_CSS = {
+    False: {"ok": "#1e7e34", "bad": "#c0392b", "warn": "#b26a00", "muted": "#8a94a0"},
+    True:  {"ok": "#7ee081", "bad": "#ff8a80", "warn": "#ffc46b", "muted": "#9aa4b0"},
+}
+_FG_RGB = {
+    False: {"ok": (20, 120, 40), "bad": (200, 30, 30), "warn": (190, 110, 0),
+            "muted": (110, 110, 110), "link": (0, 102, 204), "dj": (200, 130, 20),
+            "live": (150, 60, 180)},
+    True:  {"ok": (126, 224, 129), "bad": (255, 138, 128), "warn": (255, 196, 107),
+            "muted": (154, 164, 176), "link": (127, 176, 240), "dj": (255, 196, 107),
+            "live": (199, 154, 232)},
+}
+
+
+def _fg_css(kind):
+    """内联样式用色（十六进制串），随 IS_DARK 切换；未知 kind 回落 muted。"""
+    d = _FG_CSS[True] if IS_DARK else _FG_CSS[False]
+    return d.get(kind, d["muted"])
+
+
+def _fg_rgb(kind):
+    """表格单元格 setForeground 用色（RGB 三元组），随 IS_DARK 切换。"""
+    d = _FG_RGB[True] if IS_DARK else _FG_RGB[False]
+    return d.get(kind, d["muted"])
 
 
 # ----------------------------------------------------------------------------
@@ -1760,15 +1789,15 @@ def run_gui():
                     if _env:
                         extra = "（检测到系统环境变量代理 %s，本工具不自动跟随）" % _env
                     self.lbl.setText("未配置代理 · 直连" + extra)
-                    self.lbl.setStyleSheet("color:#8a94a0;")
+                    self.lbl.setStyleSheet("color:%s;" % _fg_css("muted"))
                     return
                 p = pyinj_proxy.parse_proxy(s)
                 if p:
                     self.lbl.setText("已启用：" + pyinj_proxy.display_proxy(p))
-                    self.lbl.setStyleSheet("color:#1e7e34; font-weight:bold;")
+                    self.lbl.setStyleSheet("color:%s; font-weight:bold;" % _fg_css("ok"))
                 else:
                     self.lbl.setText("⚠ " + (pyinj_proxy.parse_error_hint(s) or "地址无效"))
-                    self.lbl.setStyleSheet("color:#c0392b; font-weight:bold;")
+                    self.lbl.setStyleSheet("color:%s; font-weight:bold;" % _fg_css("bad"))
             except Exception:
                 pass
 
@@ -1801,7 +1830,7 @@ def run_gui():
             raw = self.edit.text().strip()
             if raw and not pyinj_proxy.parse_proxy(raw):
                 self.lbl.setText("⚠ " + (pyinj_proxy.parse_error_hint(raw) or "地址无效"))
-                self.lbl.setStyleSheet("color:#c0392b; font-weight:bold;")
+                self.lbl.setStyleSheet("color:%s; font-weight:bold;" % _fg_css("bad"))
                 return
             self._commit()
             try:
@@ -1809,7 +1838,7 @@ def run_gui():
             except Exception:
                 pass
             self.lbl.setText("⏳ 验证中…正在经代理连接 Google 首页")
-            self.lbl.setStyleSheet("color:#8a94a0;")
+            self.lbl.setStyleSheet("color:%s;" % _fg_css("muted"))
             try:
                 w = _ProxyVerifyWorker(self.edit, raw)
                 self.worker = w
@@ -1831,8 +1860,7 @@ def run_gui():
             try:
                 self.lbl.setText(("✓ " if ok else "✗ ") + note)
                 self.lbl.setStyleSheet(
-                    "color:#1e7e34; font-weight:bold;" if ok
-                    else "color:#c0392b; font-weight:bold;")
+                    "color:%s; font-weight:bold;" % (_fg_css("ok") if ok else _fg_css("bad")))
             except Exception:
                 pass
             try:
@@ -2441,13 +2469,13 @@ def run_gui():
             if code == 1:
                 txt = ("可达(%s)" % method) if method else "可达"
                 ci = QTableWidgetItem(txt)
-                ci.setForeground(QColor(20, 120, 40))
+                ci.setForeground(QColor(*_fg_rgb("ok")))
             elif code == 0:
                 ci = QTableWidgetItem("不可达")
-                ci.setForeground(QColor(200, 30, 30))
+                ci.setForeground(QColor(*_fg_rgb("bad")))
             else:
                 ci = QTableWidgetItem(note or "无URL")
-                ci.setForeground(QColor(110, 110, 110))
+                ci.setForeground(QColor(*_fg_rgb("muted")))
             self.table.setItem(r, 7, ci)   # 可达列（key 列移除后为第 7 列）
 
         # 参数不走 Q_ARG/Q_RETURN_ARG：Qt5/PySide2 没有这两个别名（Q_ARG 直通会段错误）。
@@ -2482,7 +2510,7 @@ def run_gui():
             txt = "是(检)" if is_adult else "否"
             ci = QTableWidgetItem(txt)
             if is_adult:
-                ci.setForeground(QColor(200, 30, 30))
+                ci.setForeground(QColor(*_fg_rgb("bad")))
             self.table.setItem(r, 4, ci)
 
         def _update_duanju_cell(self, key, is_dj):
@@ -2492,7 +2520,7 @@ def run_gui():
                 return
             ci = QTableWidgetItem("是(检)" if is_dj else "否")
             if is_dj:
-                ci.setForeground(QColor(200, 130, 20))  # 短剧源标橙
+                ci.setForeground(QColor(*_fg_rgb("dj")))  # 短剧源标橙
             self.table.setItem(r, 5, ci)
 
         def _update_live_cell(self, key, is_live):
@@ -2502,7 +2530,7 @@ def run_gui():
                 return
             ci = QTableWidgetItem("是(检)" if is_live else "否")
             if is_live:
-                ci.setForeground(QColor(150, 60, 180))  # 直播源标紫
+                ci.setForeground(QColor(*_fg_rgb("live")))  # 直播源标紫
             self.table.setItem(r, 6, ci)
 
         def resizeEvent(self, ev):
@@ -2872,10 +2900,17 @@ def run_gui():
                         super().__init__(Qt.Vertical, table)
                     except Exception:      # mock 环境下 Qt.Vertical 可能不存在
                         super().__init__()
-                    self._alt = QColor("#eef4fb")
-                    self._base = QColor("#ffffff")
-                    self._line = QColor(208, 216, 227)
-                    self._txt = QColor(80, 90, 105)
+                    if IS_DARK:
+                        # 深色：与表格 QSS 同底色（#1f2329 / 斑马 #262b32），行号列不再是一块白条
+                        self._alt = QColor("#262b32")
+                        self._base = QColor("#1f2329")
+                        self._line = QColor(60, 66, 75)
+                        self._txt = QColor(154, 164, 176)
+                    else:
+                        self._alt = QColor("#eef4fb")
+                        self._base = QColor("#ffffff")
+                        self._line = QColor(208, 216, 227)
+                        self._txt = QColor(80, 90, 105)
                     try:
                         self.setDefaultAlignment(Qt.AlignCenter)
                     except Exception:
@@ -3125,7 +3160,7 @@ def run_gui():
             # 底部状态行：瞬时提示（toast，替代部分弹窗）；计数在搜索行右侧
             srow = QHBoxLayout()
             self.lbl_toast = QLabel("")
-            self.lbl_toast.setStyleSheet("color:#1e7e34; font-weight:bold;")
+            self.lbl_toast.setStyleSheet("color:%s; font-weight:bold;" % _fg_css("ok"))
             srow.addWidget(self.lbl_toast, 1)
             root.addLayout(srow)
 
@@ -3355,10 +3390,10 @@ def run_gui():
                 api_item = QTableWidgetItem(api)
                 # 链接化视觉：本地源=蓝色下划线（可点击打开）；远程源=灰色无下划线（无本地文件）
                 if "://" in api:
-                    api_item.setForeground(QColor(110, 110, 110))
+                    api_item.setForeground(QColor(*_fg_rgb("muted")))
                     api_item.setToolTip("远程源（无本地 .py 文件）")
                 else:
-                    api_item.setForeground(QColor(0, 102, 204))
+                    api_item.setForeground(QColor(*_fg_rgb("link")))
                     f = QFont()
                     f.setUnderline(True)
                     api_item.setFont(f)
@@ -3376,57 +3411,57 @@ def run_gui():
                 # 检测进行中且本行尚未检测完：显示「检测中…」；未开始过：显示「未检测」
                 if self._scanning and str(e.get("key", "")) not in self.detect_map:
                     adult_item = QTableWidgetItem("检测中…")
-                    adult_item.setForeground(QColor(110, 110, 110))
+                    adult_item.setForeground(QColor(*_fg_rgb("muted")))
                 elif not self._adult_started:
                     adult_item = QTableWidgetItem("未检测")
-                    adult_item.setForeground(QColor(110, 110, 110))
+                    adult_item.setForeground(QColor(*_fg_rgb("muted")))
                 else:
                     is_adult, auto = self._adult_of(e)
                     adult_txt = ("是(检)" if auto else "是") if is_adult else "否"
                     adult_item = QTableWidgetItem(adult_txt)
                     if is_adult:
-                        adult_item.setForeground(QColor(200, 30, 30))  # 成人内容标红
+                        adult_item.setForeground(QColor(*_fg_rgb("bad")))  # 成人内容标红
                 self.table.setItem(r, 4, adult_item)
                 # 第 5 列：短剧（与成人同遍扫描；未完显示「检测中…」，未开始显示「未检测」）
                 if self._scanning and str(e.get("key", "")) not in self.duanju_map:
                     dj_item = QTableWidgetItem("检测中…")
-                    dj_item.setForeground(QColor(110, 110, 110))
+                    dj_item.setForeground(QColor(*_fg_rgb("muted")))
                 elif not self._adult_started:
                     dj_item = QTableWidgetItem("未检测")
-                    dj_item.setForeground(QColor(110, 110, 110))
+                    dj_item.setForeground(QColor(*_fg_rgb("muted")))
                 else:
                     is_dj, _dkw = self.duanju_map.get(str(e.get("key", "")), (False, None))
                     dj_item = QTableWidgetItem("是(检)" if is_dj else "否")
                     if is_dj:
-                        dj_item.setForeground(QColor(200, 130, 20))  # 短剧源标橙
+                        dj_item.setForeground(QColor(*_fg_rgb("dj")))  # 短剧源标橙
                 self.table.setItem(r, 5, dj_item)
                 # 第 6 列：直播（与成人同遍扫描；未完显示「检测中…」，未开始显示「未检测」）
                 if self._scanning and str(e.get("key", "")) not in self.live_map:
                     lv_item = QTableWidgetItem("检测中…")
-                    lv_item.setForeground(QColor(110, 110, 110))
+                    lv_item.setForeground(QColor(*_fg_rgb("muted")))
                 elif not self._adult_started:
                     lv_item = QTableWidgetItem("未检测")
-                    lv_item.setForeground(QColor(110, 110, 110))
+                    lv_item.setForeground(QColor(*_fg_rgb("muted")))
                 else:
                     is_lv, _lkw = self.live_map.get(str(e.get("key", "")), (False, None))
                     lv_item = QTableWidgetItem("是(检)" if is_lv else "否")
                     if is_lv:
-                        lv_item.setForeground(QColor(150, 60, 180))  # 直播源标紫
+                        lv_item.setForeground(QColor(*_fg_rgb("live")))  # 直播源标紫
                 self.table.setItem(r, 6, lv_item)
                 # 第 7 列：连通性快检 / 可达（后台线程检测，未完显示「检测中…」；未开始显示「未检测」）
                 key = str(e.get("key", ""))
                 if self._url_scanning and key not in self.url_map:
                     url_item = QTableWidgetItem("检测中…")
-                    url_item.setForeground(QColor(110, 110, 110))
+                    url_item.setForeground(QColor(*_fg_rgb("muted")))
                 elif not self._url_started:
                     url_item = QTableWidgetItem("未检测")
-                    url_item.setForeground(QColor(110, 110, 110))
+                    url_item.setForeground(QColor(*_fg_rgb("muted")))
                 else:
                     code, method, note = self.url_map.get(key, (2, "", "未检测"))
                     if code == 1:
                         txt = ("可达(%s)" % method) if method else "可达"
                         url_item = QTableWidgetItem(txt)
-                        url_item.setForeground(QColor(20, 120, 40))
+                        url_item.setForeground(QColor(*_fg_rgb("ok")))
                     elif code == 0:
                         # ⚠️ 区分「疑似本机网络」与「很可能真失效」：同一种超时现象有两种解释，
                         # 程序无法自证，故只标「疑似」并用橙色区别，真伪以电视端实测为准。
@@ -3434,7 +3469,7 @@ def run_gui():
                         if kind == "timeout":
                             txt = "不可达·疑似本机网络"
                             url_item = QTableWidgetItem(txt)
-                            url_item.setForeground(QColor(190, 110, 0))
+                            url_item.setForeground(QColor(*_fg_rgb("warn")))
                             url_item.setToolTip(
                                 "连接超时——DNS 能解析但连不上。\n"
                                 "常见原因：本机网络到该服务器被阻断、或该服务器已限制访问。\n"
@@ -3442,16 +3477,16 @@ def run_gui():
                                 "原始信息：%s" % (note or ""))
                         else:
                             url_item = QTableWidgetItem(note or "不可达")
-                            url_item.setForeground(QColor(200, 30, 30))
+                            url_item.setForeground(QColor(*_fg_rgb("bad")))
                             url_item.setToolTip(note or "")
                     else:
                         url_item = QTableWidgetItem(note or "无URL")
-                        url_item.setForeground(QColor(110, 110, 110))
+                        url_item.setForeground(QColor(*_fg_rgb("muted")))
                 self.table.setItem(r, 7, url_item)
                 # 第 8 列：是否禁用
                 dis_item = QTableWidgetItem("是" if e.get("_disabled") else "否")
                 if e.get("_disabled"):
-                    dis_item.setForeground(QColor(200, 30, 30))
+                    dis_item.setForeground(QColor(*_fg_rgb("bad")))
                 self.table.setItem(r, 8, dis_item)
                 # 第 9 列：资源状态（类型感知：直连/远程/jar 源均无本地 .py 文件）
                 key8 = str(e.get("key", ""))
@@ -3459,37 +3494,37 @@ def run_gui():
                 if _tr == 1:
                     # 直连 CMS：以 http 接口形式存在，无本地 .py 文件
                     file_item = QTableWidgetItem("直连")
-                    file_item.setForeground(QColor(0, 102, 204))
+                    file_item.setForeground(QColor(*_fg_rgb("link")))
                 elif "://" in api or e.get("jar"):
                     # 远程源（远程 spider）或 jar 型 spider（api 是 jar 内类名，如 csp_Config）
                     file_item = QTableWidgetItem("远程")
-                    file_item.setForeground(QColor(110, 110, 110))
+                    file_item.setForeground(QColor(*_fg_rgb("muted")))
                 else:
                     st = self.file_map.get(key8)
                     if st is None and self._file_checking:
                         file_item = QTableWidgetItem("检测中…")
-                        file_item.setForeground(QColor(110, 110, 110))
+                        file_item.setForeground(QColor(*_fg_rgb("muted")))
                     elif st == "missing":
                         file_item = QTableWidgetItem("缺失")
-                        file_item.setForeground(QColor(200, 30, 30))
+                        file_item.setForeground(QColor(*_fg_rgb("bad")))
                     elif st == "relocated":
                         file_item = QTableWidgetItem("已找回")
-                        file_item.setForeground(QColor(200, 130, 20))
+                        file_item.setForeground(QColor(*_fg_rgb("dj")))
                     elif st == "remote":
                         file_item = QTableWidgetItem("远程")
-                        file_item.setForeground(QColor(110, 110, 110))
+                        file_item.setForeground(QColor(*_fg_rgb("muted")))
                     else:
                         file_item = QTableWidgetItem("正常")
-                        file_item.setForeground(QColor(20, 120, 40))
+                        file_item.setForeground(QColor(*_fg_rgb("ok")))
                 self.table.setItem(r, 9, file_item)
                 # 第 10 列：新鲜度（历史自检标注，只读；只标注不改配置）
                 lvl, sc, why = self._fresh_of(e)
                 fresh_item = QTableWidgetItem("%s %d" % (lvl, sc) if lvl != pyinj_freshness.LEVEL_NONE else lvl)
                 _rgb = {
-                    pyinj_freshness.LEVEL_ACTIVE: (20, 120, 40),
-                    pyinj_freshness.LEVEL_SUSPECT: (190, 110, 0),
-                    pyinj_freshness.LEVEL_STALE: (200, 30, 30),
-                }.get(lvl, (110, 110, 110))
+                    pyinj_freshness.LEVEL_ACTIVE: _fg_rgb("ok"),
+                    pyinj_freshness.LEVEL_SUSPECT: _fg_rgb("warn"),
+                    pyinj_freshness.LEVEL_STALE: _fg_rgb("bad"),
+                }.get(lvl, _fg_rgb("muted"))
                 fresh_item.setForeground(QColor(_rgb[0], _rgb[1], _rgb[2]))
                 fresh_item.setToolTip(
                     "新鲜度 %s（%d 分）· %s\n"
@@ -3518,7 +3553,7 @@ def run_gui():
                 n_dis = sum(1 for e in self.entries if e.get("_disabled"))
                 txt = "共 %d 条，显示 %d 条 · 已禁用 %d" % (len(self.entries), len(self._shown), n_dis)
                 if getattr(self, "removed_keys", None) or getattr(self, "modified", None):
-                    txt += " · <span style='color:#c0392b;font-weight:bold'>●</span> 未保存更改（Ctrl+S）"
+                    txt += " · <span style='color:%s;font-weight:bold'>●</span> 未保存更改（Ctrl+S）" % _fg_css("bad")
                 self.lbl_count.setText(txt)
             # 表格重建后按当前选中项重算「禁用选中/启用选中」按钮可用性
             self._update_action_buttons()
@@ -5483,8 +5518,8 @@ def run_gui():
                 "默认<b>重命名</b>：来源文件改名为 <code>_2</code> 后缀，并把配置里对应的 "
                 "api/jar 同时改写为新名 —— 本地旧文件与导入的新文件都不被破坏。<br>"
                 "也可改为「覆盖」（自动先备份目标文件）或「跳过」（不搬，需你手动处理）。<br>"
-                "<span style='color:#888'>&nbsp;·&nbsp;内容相同的 %d 个已自动跳过；"
-                "新增的 %d 个将直接搬运，无需处置。</span>" % (n, same, new))
+                "<span style='color:%s'>&nbsp;·&nbsp;内容相同的 %d 个已自动跳过；"
+                "新增的 %d 个将直接搬运，无需处置。</span>" % (_fg_css("muted"), n, same, new))
             tip.setTextFormat(Qt.RichText)
             tip.setWordWrap(True)
             root.addWidget(tip)
@@ -5909,8 +5944,8 @@ def run_gui():
             if note:
                 # 结果备注（如「仅做 HTTP 可达性判定」、SOCKS5 代理缺 PySocks 的提示）
                 # 之前被丢弃，导致判定依据看不见——这里如实展示
-                html += ('<div style="margin-top:8px; color:#b26a00;">⚠ %s</div>'
-                         % _probe_esc(note))
+                html += ('<div style="margin-top:8px; color:%s;">⚠ %s</div>'
+                         % (_fg_css("warn"), _probe_esc(note)))
             self.preview.setText(html)
 
         # ---- 行操作：查看 / 修改 / 删除 对应的配置条目与 .py 源文件 ----

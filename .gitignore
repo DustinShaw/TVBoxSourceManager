@@ -11,7 +11,9 @@ build/
 build_win7/
 __pycache__/
 *.pyc
-# 注意：PyInjector.spec / PyInjector-win7.spec 是手工维护的构建文件，必须入库，勿加 *.spec
+# 注意：PyInjector.spec / PyInjector-win7-x86.spec 是手工维护的构建文件，必须入库，勿加 *.spec
+# 本地排障用诊断版 spec，不发布
+PyInjector-diag-win7.spec
 
 # 本地专用目录：开发脚本、日志、产物归档、发布脚本、旧备份等
 _local/

@@ -1,8 +1,11 @@
-# Windows 7 版依赖（必须用 Python 3.9 —— 3.9 是微软最后一个支持 Win7 的 Python）
+# Windows 7 版依赖（必须用 Python 3.7 —— 3.7 是最后一个不依赖 KB2533623 的 Python）
+# ⚠️ 3.8 起 CPython 用 SetDefaultDllDirectories/AddDllDirectory 加载 .pyd，未打 KB2533623/KB3063858
+#    的 Win7 SP1 会报「ImportError: DLL load failed while importing _socket: 参数错误」（bpo-42339）。
+# ⚠️ 3.9 起 python39.dll 还静态导入 Win8+ 的 api-ms-win-core-path-l1-1-0.dll，Win7 直接报丢失 DLL。
 # 本机隔离环境示例：
-#   C:/Users/<user>/.workbuddy/binaries/python/envs/win39/python.exe -m pip install -r scripts/requirements-win7.txt
+#   C:/Users/<user>/.workbuddy/binaries/python/envs/win37_x86/Scripts/python.exe -m pip install -r scripts/requirements-win7.txt
 # 说明：
-#   PySide2 5.15.2.2 = Qt5 5.15（Qt5 官方支持 Win7）+ Python 3.9，是能在 Win7 上跑的最后一档
+#   PySide2 5.15.2.1 = Qt5 5.15（Qt5 官方支持 Win7）+ Python 3.7，可在未打 KB2533623 的 Win7 SP1 上直接运行
 #   PyInstaller 5.13.2 = 5.x 末版，bootloader 不依赖 Win8+ 的 API-Set；PyInstaller 6 起要求 Win10+
 #   upx 会把 exe 压到 ~30MB，若目标机装不上可先去掉本文件的注释再看效果
 PySide2==5.15.2.1
@@ -15,7 +18,7 @@ urllib3
 charset-normalizer
 idna
 certifi
-pyquery
+pyquery==1.4.3
 cssselect
 beautifulsoup4
 soupsieve

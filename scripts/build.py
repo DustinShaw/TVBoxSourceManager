@@ -46,7 +46,7 @@ def sh(cmd, env=None):
 
 
 def _other_binding_tests():
-    """只属于 Qt5/PySide2 那条链路的用例（留给 build_win7.py 在 Python 3.9 环境跑）。"""
+    """只属于 Qt5/PySide2 那条链路的用例（留给 build_win7_x86.py 在 Python 3.7 环境跑）。"""
     out = []
     for f in sorted(os.listdir(TESTS)):
         if not (f.startswith("test_") and f.endswith(".py")):
@@ -147,7 +147,7 @@ def main():
         sh([VPY, DEPLOY])
     else:
         print("\n== 5) 跳过部署冒烟（deploy.py 仅本地保留；exe 已在 dist/ 产出）==")
-    print("\n✅ build.py 全流程完成：TVBox源管家 v%s standard" % ver)
+    print("\n✅ build.py 全流程完成：TVBox源管家 v%s" % ver)
 
 
 if __name__ == "__main__":
