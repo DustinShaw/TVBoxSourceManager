@@ -28,7 +28,7 @@ from datetime import datetime
 # 版本号：常规写作「发布日期+时间」YYMMDDHHMM（build.py 会核对日期部分=今天）；
 # 临时节假日版可直接写标记串（如“2026 国庆特别版”），build.py 检测到非 10 位数字
 # 会自动跳过日期核对并给出提示。恢复常规发版时改回 YYMMDDHHMM 即可。
-APP_VERSION = "2.2.16"        # 语义化三段式版本（major.minor.patch；exe 名「TVBox源管家 v<版本>.exe」）
+APP_VERSION = "2.2.20"        # 语义化三段式版本（major.minor.patch；exe 名「TVBox源管家 v<版本>.exe」）
                              # 历史：2026-10-10 之前用 YYMMDDHHMM 时间戳，本版起统一为三段式。
 APP_NAME = "TVBox源管家"             # 应用名（窗口标题基础名；版本号移入「关于」）
 APP_TITLE = APP_NAME            # 主窗口标题基础名（实际标题 = 仓库路径 — TVBox源管家）
@@ -60,7 +60,92 @@ def _tag_window_title(win):
     except Exception:
         pass
 
-IS_DARK = False  # 由 run_gui 按系统主题赋值；供内联样式（表格/空状态/状态标签）选择配色
+IS_DARK = False  # 由 run_gui 按主题设置赋值；供内联样式（表格/空状态/状态标签）选择配色
+THEME_KEY = "ui/theme"                        # QSettings 主题键：auto / light / dark
+THEME_AUTO, THEME_LIGHT, THEME_DARK = "auto", "light", "dark"
+
+
+def _normalize_theme(v):
+    """主题值归一：非法/空值回落 auto（跟随系统）。"""
+    s = str(v if v is not None else "").strip().lower()
+    return s if s in (THEME_AUTO, THEME_LIGHT, THEME_DARK) else THEME_AUTO
+
+
+def _qt_settings():
+    """按当前 Qt 绑定取 QSettings（模块级主题函数用，兼容 Qt5/Qt6）。"""
+    try:
+        from PySide6.QtCore import QSettings
+    except ImportError:
+        from PySide2.QtCore import QSettings
+    return QSettings
+
+
+def _theme_choice():
+    """用户主题偏好：auto（跟随系统）/ light / dark；读不到或非法值回落 auto。"""
+    try:
+        v = _qt_settings()("PyInjector", "PyInjector").value(THEME_KEY, THEME_AUTO)
+        return _normalize_theme(v)
+    except Exception:
+        return THEME_AUTO
+
+
+def _system_is_dark():
+    """跟随系统深浅色：优先 Qt6.5+ colorScheme，Windows 回落注册表 AppsUseLightTheme。"""
+    try:
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtCore import Qt
+    except ImportError:
+        from PySide2.QtWidgets import QApplication
+        from PySide2.QtCore import Qt
+    try:
+        sh = QApplication.instance().styleHints()
+        cs = sh.colorScheme()
+        if cs == Qt.ColorScheme.Dark:
+            return True
+        if cs == Qt.ColorScheme.Light:
+            return False
+    except Exception:
+        pass
+    try:
+        if sys.platform == "win32":
+            import winreg
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+            if winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _theme_is_dark(choice=None):
+    """按偏好判定是否深色：auto 时跟随系统，light/dark 强制覆盖。"""
+    c = _theme_choice() if choice is None else _normalize_theme(choice)
+    if c == THEME_DARK:
+        return True
+    if c == THEME_LIGHT:
+        return False
+    return _system_is_dark()
+
+
+def _apply_dark_palette(app):
+    """深色调色板（Qt5/Qt6 通用，避免硬编码 PySide6 导致 Win7 版 ImportError）。"""
+    try:
+        from PySide6.QtGui import QPalette, QColor
+    except ImportError:
+        from PySide2.QtGui import QPalette, QColor
+    p = QPalette()
+    p.setColor(QPalette.Window, QColor("#1e2228"))
+    p.setColor(QPalette.WindowText, QColor("#e6e9ed"))
+    p.setColor(QPalette.Base, QColor("#1f2329"))
+    p.setColor(QPalette.AlternateBase, QColor("#262b32"))
+    p.setColor(QPalette.Text, QColor("#e6e9ed"))
+    p.setColor(QPalette.Button, QColor("#2b2f36"))
+    p.setColor(QPalette.ButtonText, QColor("#e6e9ed"))
+    p.setColor(QPalette.Highlight, QColor("#34538a"))
+    p.setColor(QPalette.HighlightedText, QColor("#ffffff"))
+    app.setPalette(p)
 
 # 全局主题：按钮主次危险三级 + 输入框 + 分组框（浅色、统一圆角与悬停态）
 APP_QSS = """
@@ -309,43 +394,6 @@ def run_gui():
     # 提升为模块级，便于打包脚本 / 测试断言当前用的是哪套 Qt 绑定
     globals()["_app_exec"] = _app_exec
     globals()["QT_BINDING"] = QT_BINDING
-
-    def _system_is_dark():
-        # 跟随系统深浅色：优先 Qt6.5+ colorScheme，Windows 回落注册表 AppsUseLightTheme
-        try:
-            sh = QApplication.instance().styleHints()
-            cs = sh.colorScheme()
-            if cs == Qt.ColorScheme.Dark:
-                return True
-            if cs == Qt.ColorScheme.Light:
-                return False
-        except Exception:
-            pass
-        try:
-            if sys.platform == "win32":
-                import winreg
-                key = winreg.OpenKey(
-                    winreg.HKEY_CURRENT_USER,
-                    r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
-                if winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0:
-                    return True
-        except Exception:
-            pass
-        return False
-
-    def _apply_dark_palette(app):
-        from PySide6.QtGui import QPalette, QColor
-        p = QPalette()
-        p.setColor(QPalette.Window, QColor("#1e2228"))
-        p.setColor(QPalette.WindowText, QColor("#e6e9ed"))
-        p.setColor(QPalette.Base, QColor("#1f2329"))
-        p.setColor(QPalette.AlternateBase, QColor("#262b32"))
-        p.setColor(QPalette.Text, QColor("#e6e9ed"))
-        p.setColor(QPalette.Button, QColor("#2b2f36"))
-        p.setColor(QPalette.ButtonText, QColor("#e6e9ed"))
-        p.setColor(QPalette.Highlight, QColor("#34538a"))
-        p.setColor(QPalette.HighlightedText, QColor("#ffffff"))
-        app.setPalette(p)
 
     # ---- 成人/短剧内容检测后台线程：避免配置项多时读取 .py 阻塞界面造成假死 ----
     class _AdultScanWorker(QThread):
@@ -897,6 +945,8 @@ def run_gui():
             row2.addWidget(_mkbtn("♻ 去重", self.dedup))
             row2.addWidget(_mkbtn("🔄 刷新", self.load_repo))
             row2.addStretch(1)
+            self.btn_theme = _mkbtn("🌗 主题", self._theme_menu)
+            row2.addWidget(self.btn_theme)
             row2.addWidget(_mkbtn("ℹ 关于", self._show_about))
             bar.addLayout(row2)
 
@@ -1220,6 +1270,38 @@ def run_gui():
             except Exception:
                 pass
             self.setWindowTitle(self._repo_title())
+
+        def _theme_menu(self):
+            """主题开关：跟随系统 / 浅色 / 深色；保存后重启生效。"""
+            cur = _theme_choice()
+            menu = QMenu(self)
+            for key, label in ((THEME_AUTO, "🖥 跟随系统"),
+                               (THEME_LIGHT, "☀ 浅色"),
+                               (THEME_DARK, "🌙 深色")):
+                act = menu.addAction(label)
+                act.setCheckable(True)
+                act.setChecked(cur == key)
+                act.triggered.connect(lambda _c=False, k=key: self._set_theme(k))
+            try:
+                menu.exec(self.btn_theme.mapToGlobal(self.btn_theme.rect().bottomLeft()))
+            except Exception:
+                try:
+                    menu.exec_(self.btn_theme.mapToGlobal(self.btn_theme.rect().bottomLeft()))
+                except Exception:
+                    pass
+
+        def _set_theme(self, choice):
+            """写入主题偏好并提示重启（主题在启动时应用，避免运行中重刷内联样式）。"""
+            choice = _normalize_theme(choice)
+            try:
+                QSettings("PyInjector", "PyInjector").setValue(THEME_KEY, choice)
+            except Exception:
+                pass
+            label = {THEME_AUTO: "跟随系统", THEME_LIGHT: "浅色",
+                     THEME_DARK: "深色"}[choice]
+            QMessageBox.information(
+                self, tagged_title("主题已保存"),
+                "已选择「%s」主题。\n主题在启动时生效，请重启程序后查看效果。" % label)
 
         def _show_about(self):
             """关于对话框：展示版本号 + AI 生成声明。"""
@@ -6771,6 +6853,40 @@ def run_gui():
                 return
             self.finished_rows.emit(rows)
 
+    class _DevPullWorker(QThread):
+        """设备文件下载：逐个 adb pull 到本机，回传每项成功/失败。"""
+
+        progress = Signal(int, int, str)   # done, total, 当前文件名
+        finished_rows = Signal(list)
+        failed = Signal(str)
+
+        def __init__(self, dialog, adb_path, serial, items):
+            super().__init__(dialog)
+            self.dialog = dialog
+            self.adb_path = adb_path
+            self.serial = serial
+            self.items = list(items or [])
+
+        def run(self):
+            try:
+                adb = pyinj_upload.Adb(self.adb_path, self.serial)
+                rows = []
+                total = len(self.items)
+                for i, it in enumerate(self.items):
+                    name = os.path.basename(str(it.get("remote") or ""))
+                    self.progress.emit(i, total, name)
+                    r = adb.pull(it.get("remote"), it.get("local"))
+                    ok = bool(r.get("ok")) and os.path.isfile(str(it.get("local") or ""))
+                    msg = "" if ok else pyinj_upload.explain_adb_error(
+                        (r.get("err") or "") + (r.get("out") or ""))
+                    rows.append({"name": name, "remote": it.get("remote"),
+                                 "local": it.get("local"), "ok": ok, "msg": msg})
+                    self.progress.emit(i + 1, total, name)
+            except Exception as ex:
+                self.failed.emit(str(ex))
+                return
+            self.finished_rows.emit(rows)
+
     class _EntryEditDialog(QDialog):
         """分区条目的通用 JSON 编辑器。
 
@@ -7653,6 +7769,10 @@ def run_gui():
         def _build_push(self, page):
             st = QSettings("PyInjector", "PyInjector")
             v = QVBoxLayout(page)
+            self.push_tabs = QTabWidget()
+            v.addWidget(self.push_tabs, 1)
+            w_up = QWidget()
+            v = QVBoxLayout(w_up)
             info = QLabel(
                 "通过 ADB 把文件推到电视 / 盒子。推荐<b>「＋ 按配置加入」</b>：只挑当前配置"
                 "引用的 py/json/jar 及其依赖，自动排除 .gitignore / LICENSE / *.spec / 文档等；"
@@ -7666,7 +7786,7 @@ def run_gui():
             g = QGridLayout()
             g.addWidget(QLabel("adb 程序："), 0, 0)
             self.ed_adb = QLineEdit(str(st.value("upload/adb", "") or ""))
-            self.ed_adb.setPlaceholderText("留空自动查找（PATH / 程序同目录 / platform-tools）")
+            self.ed_adb.setPlaceholderText("留空自动查找（借用运行中的 adb / 常见位置 / 已装工具）")
             g.addWidget(self.ed_adb, 0, 1, 1, 3)
             g.addWidget(QPushButton("浏览…", clicked=self._push_pick_adb), 0, 4)
 
@@ -7702,6 +7822,14 @@ def run_gui():
             g.addWidget(self.ed_excludes, 3, 1, 1, 3)
             g.addWidget(QLabel("（作用于目录扫描）"), 3, 4)
             v.addLayout(g)
+
+            self.lbl_adb_info = QLabel("")
+            self.lbl_adb_info.setWordWrap(True)
+            try:
+                self.lbl_adb_info.setStyleSheet("color:%s;" % _fg_css("muted"))
+            except Exception:
+                pass
+            v.addWidget(self.lbl_adb_info)
 
             self.lbl_push_dev = QLabel("未连接设备（先填地址，点「连接并检测」）")
             self.lbl_push_dev.setWordWrap(True)
@@ -7747,6 +7875,12 @@ def run_gui():
             self.t_push = self._mk_table(["文件", "结果", "说明"], v)
             self.ed_remote.textChanged.connect(lambda _t: self._push_refresh_remote())
 
+            self.push_tabs.addTab(w_up, "上传清单")
+            w_dev = QWidget()
+            self._build_devfiles(w_dev)
+            self.push_tabs.addTab(w_dev, "设备文件")
+            self.push_tabs.currentChanged.connect(lambda _i: self._dev_on_shown())
+
         # -- 上传页：设置持久化 / 设备 --
         def _push_save_settings(self):
             st = QSettings("PyInjector", "PyInjector")
@@ -7765,17 +7899,66 @@ def run_gui():
             if p:
                 self.ed_adb.setText(p)
 
+        def _adb_info_desc(self, info, running=None):
+            info = info or {}
+            src = str(info.get("source") or "")
+            label = {"running": "借用运行中的 adb 服务", "here": "程序同目录",
+                     "path": "PATH", "sdk": "Android SDK", "known": "常见安装位置",
+                     "reg": "已安装程序", "scan": "扫描发现",
+                     "explicit": "手动指定"}.get(src, src or "自动")
+            bits = [label]
+            ver = info.get("platform_version") or info.get("adb_version")
+            if ver:
+                bits.append("版本 %s" % ver)
+            if info.get("arch"):
+                bits.append(info.get("arch"))
+            if src == "running" and (running or {}).get("pid"):
+                bits.insert(0, "PID %s" % running.get("pid"))
+            return "adb：%s（%s）" % (os.path.basename(info.get("path", "")), " · ".join(bits))
+
+        def _set_adb_info(self, text):
+            self._adb_info_text = str(text or "")
+            lbl = getattr(self, "lbl_adb_info", None)
+            if lbl is not None:
+                try:
+                    lbl.setText(self._adb_info_text)
+                except Exception:
+                    pass
+
         def _push_resolve_adb(self):
             raw = self.ed_adb.text().strip()
-            if raw and os.path.isfile(raw):
-                p = os.path.abspath(raw)
-            elif raw:
-                p = ""
-            else:
-                p = pyinj_upload.find_adb()
-            if p:
-                self.ed_adb.setText(p)
-            return p
+            if raw:
+                if os.path.isfile(raw):
+                    p = os.path.abspath(raw)
+                    self._set_adb_info("adb：%s（手动指定）" % os.path.basename(p))
+                    return p
+                # 手动填的路径已失效 → 清空并回退自动查找
+                self.ed_adb.setText("")
+                self._adb_auto = None
+            cached = getattr(self, "_adb_auto", None)
+            if cached and os.path.isfile(cached.get("path", "")):
+                self._set_adb_info(self._adb_info_desc(cached.get("info"),
+                                                       cached.get("running")))
+                return cached["path"]
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                res = pyinj_upload.discover_adb()
+            except Exception:
+                res = {"best": "", "candidates": [], "running": {}}
+            finally:
+                QApplication.restoreOverrideCursor()
+            best = str(res.get("best") or "")
+            self._adb_auto = None
+            if not best:
+                self._set_adb_info(
+                    "未找到可用的 adb：点「浏览…」手动指定，或安装 platform-tools / Escrcpy。")
+                return ""
+            info = next((c for c in (res.get("candidates") or [])
+                         if c.get("path") == best), {})
+            self._adb_auto = {"path": best, "info": info,
+                              "running": res.get("running") or {}}
+            self._set_adb_info(self._adb_info_desc(info, res.get("running")))
+            return best
 
         def _push_set_busy(self, busy):
             self.btn_push.setEnabled(not busy)
@@ -7798,7 +7981,8 @@ def run_gui():
                 QMessageBox.warning(
                     self, "找不到 adb",
                     "没找到 adb.exe。\n\n请点「浏览…」指定，或把 adb.exe 放到：\n"
-                    "· 程序同目录\n· 同目录下的 platform-tools\\adb.exe\n· 系统 PATH 中")
+                    "· 程序同目录\n· 同目录下的 platform-tools\\adb.exe\n· 系统 PATH 中\n\n"
+                    "也可以先打开 Escrcpy / Android SDK 等带 adb 的工具，留空即会自动借用。")
                 return False
             host = self.ed_ip.text().strip()
             if not host:
@@ -8072,6 +8256,417 @@ def run_gui():
                 s["ok"], s["skip"], s["fail"],
                 ("· 已取消 %d" % s["cancel"]) if s["cancel"] else "")
             self._progress_done("push", txt, "完成")
+
+        # ---- 设备文件页（ADB 文件浏览，类似 Escrcpy Explorer 的轻量版）----
+        def _build_devfiles(self, page):
+            v = QVBoxLayout(page)
+            info = QLabel(
+                "浏览电视 / 盒子上的文件：双击目录进入，可把本地文件上传到当前目录、"
+                "把设备文件下载到本机、新建文件夹与删除。设备来自 <code>adb devices</code>"
+                "（先在「上传清单」页填地址并「连接并检测」，或在本页点「刷新设备」）。"
+                "删除为永久删除，不可恢复。")
+            info.setTextFormat(Qt.RichText)
+            info.setWordWrap(True)
+            v.addWidget(info)
+
+            hb0 = QHBoxLayout()
+            hb0.addWidget(QLabel("设备："))
+            self.cb_dev_sel = QComboBox()
+            self.cb_dev_sel.setMinimumWidth(240)
+            self.cb_dev_sel.currentIndexChanged.connect(lambda _i: self._dev_pick_serial())
+            hb0.addWidget(self.cb_dev_sel, 1)
+            self.btn_dev_scan = QPushButton("刷新设备", clicked=self._dev_refresh_devices)
+            hb0.addWidget(self.btn_dev_scan)
+            v.addLayout(hb0)
+
+            hb1 = QHBoxLayout()
+            hb1.addWidget(QLabel("当前路径："))
+            self.ed_devpath = QLineEdit(self.ed_remote.text().strip() or "/sdcard/")
+            self.ed_devpath.returnPressed.connect(
+                lambda: self._dev_goto(self.ed_devpath.text()))
+            hb1.addWidget(self.ed_devpath, 1)
+            self.btn_dev_go = QPushButton(
+                "转到", clicked=lambda _c=False: self._dev_goto(self.ed_devpath.text()))
+            hb1.addWidget(self.btn_dev_go)
+            self.btn_dev_up = QPushButton("⬆ 上一级", clicked=self._dev_up)
+            hb1.addWidget(self.btn_dev_up)
+            self.btn_dev_refresh = QPushButton(
+                "↻ 刷新", clicked=lambda _c=False: self._dev_list())
+            hb1.addWidget(self.btn_dev_refresh)
+            v.addLayout(hb1)
+
+            hb2 = QHBoxLayout()
+            self.btn_dev_mkdir = QPushButton("📁 新建文件夹", clicked=self._dev_mkdir)
+            hb2.addWidget(self.btn_dev_mkdir)
+            self.btn_dev_upload = QPushButton("📤 上传文件到此目录…", clicked=self._dev_upload)
+            hb2.addWidget(self.btn_dev_upload)
+            self.btn_dev_download = QPushButton("⬇ 下载选中…", clicked=self._dev_download)
+            hb2.addWidget(self.btn_dev_download)
+            self.btn_dev_delete = QPushButton("🗑 删除选中", clicked=self._dev_delete)
+            hb2.addWidget(self.btn_dev_delete)
+            hb2.addStretch(1)
+            v.addLayout(hb2)
+
+            self.t_dev = QTableWidget(0, 4)
+            self.t_dev.setHorizontalHeaderLabels(["名称", "大小", "修改时间", "权限"])
+            self.t_dev.setEditTriggers(QAbstractItemView.NoEditTriggers)
+            self.t_dev.setSelectionBehavior(QAbstractItemView.SelectRows)
+            self.t_dev.setSelectionMode(QAbstractItemView.ExtendedSelection)
+            try:
+                self.t_dev.verticalHeader().setVisible(False)
+                self.t_dev.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+                self.t_dev.setColumnWidth(1, 90)
+                self.t_dev.setColumnWidth(2, 140)
+                self.t_dev.setColumnWidth(3, 110)
+            except Exception:
+                pass
+            self.t_dev.cellDoubleClicked.connect(self._dev_enter_row)
+            self.t_dev.setContextMenuPolicy(Qt.CustomContextMenu)
+            self.t_dev.customContextMenuRequested.connect(self._dev_menu)
+            v.addWidget(self.t_dev, 1)
+
+            self.lbl_devmsg = QLabel("")
+            self.lbl_devmsg.setWordWrap(True)
+            v.addWidget(self.lbl_devmsg)
+
+        def _dev_serial(self):
+            return getattr(self, "_push_serial", "") or ""
+
+        def _dev_make_adb(self):
+            adb = self._push_resolve_adb()
+            if not adb:
+                QMessageBox.warning(
+                    self, "找不到 adb",
+                    "没找到 adb.exe。\n请先在「上传清单」页点「浏览…」指定，或把 adb.exe 放到程序同目录"
+                    "（打开 Escrcpy / Android SDK 等带 adb 的工具也可自动借用）。")
+                return None
+            return pyinj_upload.Adb(adb, self._dev_serial())
+
+        def _dev_entries(self):
+            out = []
+            for i in range(self.t_dev.rowCount()):
+                it = self.t_dev.item(i, 0)
+                d = it.data(Qt.UserRole) if it is not None else None
+                if d:
+                    out.append(d)
+            return out
+
+        def _dev_selected(self):
+            rows = sorted({i.row() for i in self.t_dev.selectedItems()})
+            all_e = self._dev_entries()
+            return [all_e[r] for r in rows if 0 <= r < len(all_e)]
+
+        def _dev_set_busy(self, busy):
+            for nm in ("btn_dev_scan", "btn_dev_go", "btn_dev_up", "btn_dev_refresh",
+                       "btn_dev_mkdir", "btn_dev_upload", "btn_dev_download", "btn_dev_delete",
+                       "cb_dev_sel"):
+                w = getattr(self, nm, None)
+                if w is not None:
+                    try:
+                        w.setEnabled(not busy)
+                    except Exception:
+                        pass
+
+        def _dev_on_shown(self):
+            try:
+                if self.push_tabs.currentIndex() != 1:
+                    return
+                if self.cb_dev_sel.count() == 0 or not self._dev_serial():
+                    self._dev_refresh_devices()
+                else:
+                    self._dev_list()
+            except Exception:
+                pass
+
+        def _dev_refresh_devices(self):
+            adb = self._push_resolve_adb()
+            if not adb:
+                self.lbl_devmsg.setText("未找到 adb.exe：请先在「上传清单」页点「浏览…」指定。")
+                return
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                r = pyinj_upload.Adb(adb).devices()
+            finally:
+                QApplication.restoreOverrideCursor()
+            if not r.get("ok") and not (r.get("devices") or []):
+                self.lbl_devmsg.setText("枚举设备失败：%s"
+                                        % pyinj_upload.explain_adb_error((r.get("err") or "")
+                                                                         + (r.get("out") or "")))
+                return
+            devs = [d for d in (r.get("devices") or []) if d.get("state") == "device"]
+            cb = self.cb_dev_sel
+            cb.blockSignals(True)
+            cb.clear()
+            for d in devs:
+                desc = pyinj_upload.describe_device(d)
+                cb.addItem("%s%s" % (d.get("serial"), ("（%s）" % desc) if desc else ""),
+                           d.get("serial"))
+            cur = self._dev_serial()
+            idx = cb.findData(cur) if cur else -1
+            if idx < 0:
+                idx = 0 if devs else -1
+            if idx >= 0:
+                cb.setCurrentIndex(idx)
+            cb.blockSignals(False)
+            if idx >= 0:
+                self._dev_pick_serial()
+            else:
+                self.t_dev.setRowCount(0)
+                self.lbl_devmsg.setText(
+                    "没有已连接的设备：先在「上传清单」页填设备地址并「连接并检测」，"
+                    "或确认设备已开「网络调试」。")
+
+        def _dev_pick_serial(self):
+            s = str(self.cb_dev_sel.currentData() or "")
+            if s:
+                self._push_serial = s
+                try:
+                    self.lbl_push_dev.setText("已连接：%s" % s)
+                except Exception:
+                    pass
+            self._dev_list()
+
+        def _dev_list(self, path=None):
+            p = str(path if path is not None else (self.ed_devpath.text().strip() or "/sdcard/"))
+            p = pyinj_upload.collapse(p)
+            a = self._dev_make_adb()
+            if a is None:
+                return
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                r = a.ls(p)
+            finally:
+                QApplication.restoreOverrideCursor()
+            if not r.get("ok"):
+                self.t_dev.setRowCount(0)
+                self.lbl_devmsg.setText("列目录失败：%s" % (r.get("msg") or "未知错误"))
+                return
+            ents = r.get("entries") or []
+            t = self.t_dev
+            t.setRowCount(len(ents))
+            for i, e in enumerate(ents):
+                icon = "📁 " if e.get("is_dir") else ("🔗 " if e.get("is_link") else "📄 ")
+                it = QTableWidgetItem(icon + str(e.get("name") or ""))
+                it.setData(Qt.UserRole, e)
+                t.setItem(i, 0, it)
+                t.setItem(i, 1, QTableWidgetItem(
+                    "-" if e.get("is_dir") else pyinj_upload.format_size(e.get("size"))))
+                t.setItem(i, 2, QTableWidgetItem(str(e.get("mtime") or "")))
+                t.setItem(i, 3, QTableWidgetItem(str(e.get("perms") or "")))
+            self.ed_devpath.setText(p)
+            nd = sum(1 for e in ents if e.get("is_dir"))
+            self.lbl_devmsg.setText("共 %d 项（目录 %d，文件 %d）" % (len(ents), nd, len(ents) - nd))
+
+        def _dev_menu(self, pos):
+            """设备文件列表右键菜单：导航（返回上一级/刷新）+ 右键所在行的操作。"""
+            t = self.t_dev
+            vp = t.viewport()
+            idx = t.indexAt(pos)
+            row = idx.row() if idx.isValid() else -1
+            ent = {}
+            if row >= 0:
+                ents = self._dev_entries()
+                if 0 <= row < len(ents):
+                    ent = ents[row]
+                # 右键落在未选中的行 → 先选中该行，保证下载/删除作用对象明确
+                try:
+                    if row not in {i.row() for i in t.selectedItems()}:
+                        t.selectRow(row)
+                except Exception:
+                    pass
+            menu = QMenu(self)
+            menu.addAction("⬆ 返回上一级", lambda: self._dev_up())
+            menu.addAction("↻ 刷新", lambda: self._dev_list())
+            if ent.get("is_dir"):
+                menu.addSeparator()
+                menu.addAction("📂 进入目录", lambda: self._dev_enter_row(row))
+            if row >= 0:
+                menu.addSeparator()
+                menu.addAction("⬇ 下载选中…", lambda: self._dev_download())
+                menu.addAction("🗑 删除选中", lambda: self._dev_delete())
+            menu.addSeparator()
+            menu.addAction("📁 新建文件夹", lambda: self._dev_mkdir())
+            menu.addAction("📤 上传文件到此目录…", lambda: self._dev_upload())
+            try:
+                menu.exec(vp.mapToGlobal(pos))
+            except Exception:
+                try:
+                    menu.exec_(vp.mapToGlobal(pos))
+                except Exception:
+                    pass
+
+        def _dev_enter_row(self, row, _col=0):
+            ents = self._dev_entries()
+            if not (0 <= row < len(ents)):
+                return
+            e = ents[row]
+            if not e.get("is_dir"):
+                return
+            self._dev_list(pyinj_upload.join_remote(self.ed_devpath.text(), e.get("name")))
+
+        def _dev_up(self):
+            cur = self.ed_devpath.text().strip() or "/sdcard"
+            self._dev_list(pyinj_upload.parent_remote(cur))
+
+        def _dev_goto(self, text):
+            t = str(text or "").strip()
+            if not t:
+                return
+            self._dev_list(t)
+
+        def _dev_mkdir(self):
+            a = self._dev_make_adb()
+            if a is None:
+                return
+            name, ok = QInputDialog.getText(self, "新建文件夹", "文件夹名称：")
+            if not ok:
+                return
+            name = str(name or "").strip()
+            if not name or "/" in name or name in (".", ".."):
+                QMessageBox.warning(self, "名称无效", "文件夹名不能为空，且不能包含 /")
+                return
+            target = pyinj_upload.join_remote(self.ed_devpath.text(), name)
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                r = a.mkdir_p(target)
+            finally:
+                QApplication.restoreOverrideCursor()
+            if not r.get("ok"):
+                QMessageBox.warning(
+                    self, "创建失败",
+                    pyinj_upload.explain_adb_error((r.get("err") or "") + (r.get("out") or "")))
+                return
+            self._status("已创建目录：%s" % target)
+            self._dev_list()
+
+        def _dev_upload(self):
+            a = self._dev_make_adb()
+            if a is None:
+                return
+            if getattr(self, "_dev_worker", None) is not None:
+                QMessageBox.information(self, "提示", "正在上传，请稍候…")
+                return
+            files, _f = QFileDialog.getOpenFileNames(self, "选择要上传到设备的文件")
+            if not files:
+                return
+            cur = pyinj_upload.collapse(self.ed_devpath.text().strip() or "/sdcard/")
+            items = [{"local": p, "rel": os.path.basename(p),
+                      "size": os.path.getsize(p),
+                      "remote": pyinj_upload.join_remote(cur, os.path.basename(p))}
+                     for p in files]
+            plan = pyinj_upload.build_plan(items, cur)
+            if not plan:
+                return
+            self._dev_set_busy(True)
+            self.lbl_devmsg.setText("正在上传 %d 个文件…" % len(plan))
+            w = _PushWorker(self, a.adb_path, a.serial, plan, True)
+            self._dev_worker = w
+            w.progress.connect(
+                lambda d, t, n: self.lbl_devmsg.setText("上传 %d / %d：%s" % (d, t, n)))
+
+            def _done(rows):
+                s = pyinj_upload.summarize(rows)
+                fails = [r for r in rows if r.get("status") == "fail"]
+                tip = "上传完成：成功 %d · 跳过 %d · 失败 %d" % (s["ok"], s["skip"], s["fail"])
+                if fails:
+                    tip += "（%s：%s）" % (fails[0].get("rel"), fails[0].get("msg"))
+                self._dev_worker = None
+                self._dev_set_busy(False)
+                self._status(tip)
+                self._dev_list()
+
+            def _fail(msg):
+                self.lbl_devmsg.setText("上传失败：%s" % msg)
+                self._dev_worker = None
+                self._dev_set_busy(False)
+
+            w.finished_rows.connect(_done)
+            w.failed.connect(_fail)
+            w.finished.connect(w.deleteLater)
+            w.start()
+
+        def _dev_download(self):
+            a = self._dev_make_adb()
+            if a is None:
+                return
+            if getattr(self, "_dev_pull_worker", None) is not None:
+                QMessageBox.information(self, "提示", "正在下载，请稍候…")
+                return
+            sel = [e for e in self._dev_selected() if not e.get("is_dir")]
+            if not sel:
+                QMessageBox.information(
+                    self, "提示", "请先在列表里选中要下载的文件（按住 Ctrl / Shift 可多选）。")
+                return
+            outdir = QFileDialog.getExistingDirectory(self, "选择保存到哪个文件夹")
+            if not outdir:
+                return
+            cur = self.ed_devpath.text().strip() or "/sdcard/"
+            items = [{"remote": pyinj_upload.join_remote(cur, e.get("name")),
+                      "local": os.path.join(outdir, str(e.get("name") or ""))} for e in sel]
+            self._dev_set_busy(True)
+            self.lbl_devmsg.setText("正在下载 %d 个文件…" % len(items))
+            w = _DevPullWorker(self, a.adb_path, a.serial, items)
+            self._dev_pull_worker = w
+            w.progress.connect(
+                lambda d, t, n: self.lbl_devmsg.setText("下载 %d / %d：%s" % (d, t, n)))
+
+            def _done(rows):
+                okn = sum(1 for r in rows if r.get("ok"))
+                bad = [r for r in rows if not r.get("ok")]
+                tip = "下载完成：成功 %d · 失败 %d" % (okn, len(bad))
+                if bad:
+                    tip += "（%s：%s）" % (bad[0].get("name"), bad[0].get("msg"))
+                tip += " → %s" % outdir
+                self.lbl_devmsg.setText(tip)
+                self._status(tip)
+                self._dev_pull_worker = None
+                self._dev_set_busy(False)
+
+            def _fail(msg):
+                self.lbl_devmsg.setText("下载失败：%s" % msg)
+                self._dev_pull_worker = None
+                self._dev_set_busy(False)
+
+            w.finished_rows.connect(_done)
+            w.failed.connect(_fail)
+            w.finished.connect(w.deleteLater)
+            w.start()
+
+        def _dev_delete(self):
+            a = self._dev_make_adb()
+            if a is None:
+                return
+            sel = self._dev_selected()
+            if not sel:
+                QMessageBox.information(self, "提示", "请先在列表里选中要删除的文件或文件夹。")
+                return
+            cur = self.ed_devpath.text().strip() or "/sdcard/"
+            names = "\n".join(
+                "· %s%s" % (e.get("name"), "/（文件夹，连同内容）" if e.get("is_dir") else "")
+                for e in sel[:8])
+            more = "" if len(sel) <= 8 else "\n… 等共 %d 项" % len(sel)
+            if QMessageBox.question(
+                    self, "确认删除",
+                    "将从设备上永久删除以下 %d 项：\n%s%s\n\n删除后不可恢复，确定继续？"
+                    % (len(sel), names, more),
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
+            bad = []
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                for e in sel:
+                    target = pyinj_upload.join_remote(cur, e.get("name"))
+                    r = a.rm_path(target, is_dir=bool(e.get("is_dir")))
+                    if not r.get("ok"):
+                        bad.append("%s：%s" % (e.get("name"), r.get("msg") or "删除失败"))
+            finally:
+                QApplication.restoreOverrideCursor()
+            if bad:
+                QMessageBox.warning(self, "部分删除失败", "\n".join(bad[:5]))
+                self._status("删除完成，但有 %d 项失败" % len(bad))
+            else:
+                self._status("已删除 %d 项" % len(sel))
+            self._dev_list()
 
         # ---- 分区管理页：lives / parses / ads / rules / flags / ijk ----
         # 说明：这是工具箱里**唯一会写配置**的一页（其余都是只读检测）。
@@ -8355,10 +8950,10 @@ def run_gui():
                 pass
 
     app = QApplication(sys.argv)
-    # 全局字体与主题（跟随系统深浅色；测试环境下此段被截取、不影响 mock）
+    # 全局字体与主题（ui/theme：跟随系统 / 浅色 / 深色；测试环境下此段被截取、不影响 mock）
     global IS_DARK
     try:
-        IS_DARK = _system_is_dark()
+        IS_DARK = _theme_is_dark()
     except Exception:
         IS_DARK = False
     try:

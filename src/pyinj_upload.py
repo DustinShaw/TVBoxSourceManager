@@ -28,7 +28,10 @@ import os
 import posixpath
 import re
 import shutil
+import socket
+import struct
 import subprocess
+import sys
 
 # ---- 默认排除：目录名、路径前缀或通配符 ----
 DEFAULT_EXCLUDES = (
@@ -43,9 +46,10 @@ DEFAULT_EXCLUDES = (
 # 一次最多扫多少个文件（防用户误选 C:\ 之类）
 MAX_SCAN_FILES = 20000
 
-# adb 单条命令默认超时（秒）；push 大文件另有更长超时
+# adb 单条命令默认超时（秒）；push / pull 大文件另有更长超时
 CMD_TIMEOUT = 60
 PUSH_TIMEOUT = 600
+PULL_TIMEOUT = 600
 
 
 # ---------------------------------------------------------------- 基础工具
@@ -87,6 +91,80 @@ def norm_remote(base, rel=""):
 def remote_dir(remote):
     d = posixpath.dirname(_collapse(remote))
     return d or "/"
+
+
+collapse = _collapse   # 公开别名：界面层统一远端路径用
+
+
+def join_remote(directory, name):
+    """远端目录 + 单个条目名（名字原样保留，不解释 /）。"""
+    d = _collapse(directory)
+    nm = str(name or "").strip()
+    if not nm:
+        return d
+    return _collapse(d.rstrip("/") + "/" + nm)
+
+
+def parent_remote(path):
+    """远端路径的上一级；根目录仍返回根。"""
+    p = _collapse(path)
+    if p == "/":
+        return "/"
+    d = posixpath.dirname(p)
+    return d or "/"
+
+
+# `ls -la` 单行，两种格式都要吃：
+#   新版 toybox：drwxrwx--x 2 u0_a138 sdcard_rw 4096 2026-12-30 12:34 Android
+#   老 toolbox ：drwxrwx--x root     sdcard_rw      2007-01-01 20:00 sdcard -> /x
+#                （Android 6 等：无链接数列，目录/链接还可能连 size 列都空白）
+# 故先锚定尾部 `YYYY-MM-DD HH:MM[:SS] 名称`，前面再按空白切词，不依赖列数。
+_LS_TAIL_RE = re.compile(
+    r"\s(\d{4}-\d{2}-\d{2})\s+(\d{1,2}:\d{2}(?::\d{2})?)\s+(.*)$")
+_LS_PERMS_RE = re.compile(r"^[-dlcbps][-rwxXsStT]{9}[.+@]?$")
+
+
+def parse_ls(text):
+    """解析 `adb shell ls -la` 输出 → 条目列表（目录在前、按名排序）。
+
+    每项：{name, is_dir, is_link, link, size, perms, mtime}。
+    跳过 `total N`、`.`、`..`；符号链接显示名里的 ` -> target` 拆到 link 字段。
+    兼容两种格式：带/不带链接数列、带/不带 size 列（老 Android toolbox）。
+    """
+    entries = []
+    for raw in str(text or "").splitlines():
+        s = raw.strip()
+        if not s or s.startswith("total ") or s in (".", ".."):
+            continue
+        m = _LS_TAIL_RE.search(s)
+        if not m:
+            continue
+        date, tm, name = m.group(1), m.group(2), m.group(3).strip()
+        head = s[:m.start()].split()
+        if not head or not _LS_PERMS_RE.match(head[0]):
+            continue
+        perms = head[0]
+        size = 0
+        if len(head) >= 4 and head[-1].isdigit():
+            size = int(head[-1])
+        if not name or name in (".", ".."):
+            continue
+        is_link = perms.startswith("l")
+        link = ""
+        if is_link and " -> " in name:
+            name, link = name.split(" -> ", 1)
+            name, link = name.strip(), link.strip()
+        entries.append({
+            "name": name,
+            "is_dir": perms.startswith("d"),
+            "is_link": is_link,
+            "link": link,
+            "size": 0 if perms.startswith("d") else size,
+            "perms": perms,
+            "mtime": (date + " " + tm)[:16],
+        })
+    entries.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
+    return entries
 
 
 def shq(s):
@@ -291,38 +369,508 @@ def build_plan(items, base_remote="/sdcard/"):
 
 # ---------------------------------------------------------------- adb 定位 / 输出解析
 
-def find_adb(explicit=""):
-    """定位 adb.exe：显式指定 → 程序同目录 → platform-tools → PATH → Android SDK 默认位置。"""
-    cand = []
-    if explicit:
-        cand.append(str(explicit).strip().strip('"'))
-    here = None
+ADB_SERVER_PORT = 5037
+# 能认的 adb 可执行文件名（小写）；非 adb.exe 的多是模拟器自带 fork，排序时降权
+ADB_EXE_NAMES = ("adb.exe", "nox_adb.exe", "hd-adb.exe")
+_PE_MACHINES = {0x14C: "x86", 0x8664: "x64", 0xAA64: "arm64", 0x1C0: "arm", 0x1C4: "arm"}
+_SRC_RANK = {"explicit": 0, "running": 1, "here": 2, "path": 3, "sdk": 4,
+             "known": 5, "reg": 6, "scan": 7}
+_SKIP_DIRS = {"node_modules", ".git", "$recycle.bin", "temp", "tmp", "cache",
+              "logs", "log", ".workbuddy", "windowsapps"}
+
+
+def os_is_64bit():
+    """当前系统是否 64 位 Windows（看系统，不看本进程是 32 位还是 64 位）。"""
+    if os.name != "nt":
+        return struct.calcsize("P") > 4
+    env = os.environ
+    if env.get("PROCESSOR_ARCHITEW6432"):
+        return True
+    return str(env.get("PROCESSOR_ARCHITECTURE", "")).upper() in ("AMD64", "IA64", "ARM64")
+
+
+def pe_machine(path):
+    """读 PE 头 Machine 字段 → 'x86'/'x64'/'arm64'/'arm'；未知/非 PE 返回 ''。"""
     try:
-        import sys
-        here = os.path.dirname(os.path.abspath(
-            sys.executable if getattr(sys, "frozen", False) else __file__))
+        with open(str(path), "rb") as f:
+            head = f.read(64)
+            if len(head) < 64 or head[:2] != b"MZ":
+                return ""
+            off = struct.unpack_from("<I", head, 0x3C)[0]
+            f.seek(off)
+            buf = f.read(6)
+            if len(buf) < 6 or buf[:4] != b"PE\0\0":
+                return ""
+            return _PE_MACHINES.get(struct.unpack_from("<H", buf, 4)[0], "")
     except Exception:
-        here = os.getcwd()
-    if here:
-        cand += [os.path.join(here, "adb.exe"),
-                 os.path.join(here, "platform-tools", "adb.exe"),
-                 os.path.join(here, "adb", "adb.exe")]
-    w = shutil.which("adb")
-    if w:
-        cand.append(w)
-    for env in ("LOCALAPPDATA", "USERPROFILE", "ProgramFiles", "ProgramFiles(x86)"):
-        base = os.environ.get(env)
-        if not base:
-            continue
-        cand.append(os.path.join(base, "Android", "Sdk", "platform-tools", "adb.exe"))
-        cand.append(os.path.join(base, "platform-tools", "adb.exe"))
-    for p in cand:
+        return ""
+
+
+def arch_runnable(arch, is64=None):
+    """该架构的 exe 能否在当前系统执行 → (ok, 原因)。"""
+    if is64 is None:
+        is64 = os_is_64bit()
+    if arch == "x86":
+        return True, ""
+    if arch == "x64":
+        return (True, "") if is64 else (False, "该 adb 是 64 位，当前系统是 32 位，无法运行")
+    if arch in ("arm64", "arm"):
+        return False, "该 adb 是 ARM 架构，Windows 无法运行"
+    return False, "不是有效的 Windows 可执行文件"
+
+
+def _listen_pid(port=ADB_SERVER_PORT):
+    """本机监听指定 TCP 端口的进程 PID；没有/失败 → 0。"""
+    if os.name != "nt":
+        return 0
+    try:
+        import ctypes
+        from ctypes import wintypes
+        af_inet, table_owner_pid_all = 2, 5
+        fn = ctypes.WinDLL("iphlpapi.dll").GetExtendedTcpTable
+        fn.restype = ctypes.c_ulong
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL,
+                       wintypes.ULONG, ctypes.c_int, wintypes.ULONG]
+        size = wintypes.DWORD(0)
+        fn(None, ctypes.byref(size), False, af_inet, table_owner_pid_all, 0)
+        if size.value:
+            buf = ctypes.create_string_buffer(size.value)
+            if fn(buf, ctypes.byref(size), False, af_inet, table_owner_pid_all, 0) == 0:
+                raw = buf.raw
+                n = struct.unpack_from("<I", raw, 0)[0]
+                for i in range(n):
+                    off = 4 + i * 24
+                    if off + 24 > len(raw):
+                        break
+                    state, _la, lport, _ra, _rp, pid = struct.unpack_from("<IIIIII", raw, off)
+                    if state == 2 and socket.ntohs(lport & 0xFFFF) == int(port):
+                        return int(pid)
+    except Exception:
+        pass
+    try:
+        p = subprocess.run(["netstat", "-ano", "-p", "tcp"], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=8,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        for ln in (p.stdout or b"").decode("utf-8", "replace").splitlines():
+            parts = ln.split()
+            if len(parts) >= 5 and parts[0].upper() == "TCP" \
+                    and parts[3].upper() == "LISTENING" \
+                    and parts[1].endswith(":%d" % int(port)):
+                return int(parts[4])
+    except Exception:
+        pass
+    return 0
+
+
+def _pid_exe(pid):
+    """PID → 可执行文件完整路径；失败返回 ''。"""
+    if os.name != "nt" or not pid:
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        h = k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if h:
+            try:
+                buf = ctypes.create_unicode_buffer(1024)
+                n = wintypes.DWORD(1024)
+                if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+                    return buf.value
+            finally:
+                k32.CloseHandle(h)
+    except Exception:
+        pass
+    try:
+        p = subprocess.run(["wmic", "process", "where", "ProcessId=%d" % int(pid),
+                            "get", "ExecutablePath", "/value"], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=8,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        for ln in (p.stdout or b"").decode("utf-8", "replace").splitlines():
+            if ln.strip().lower().startswith("executablepath="):
+                return ln.split("=", 1)[1].strip()
+    except Exception:
+        pass
+    return ""
+
+
+def running_adb_server(port=ADB_SERVER_PORT):
+    """正在运行的 adb server（监听 5037 的进程）→ {pid, exe, is_adb}；没有 → {}。
+
+    借用它的 exe 当 client：版本必然与 server 一致，不会触发 client 的
+    `killing...` 重启 server，也就不会断掉 Escrcpy 等正在使用 adb 的连接。
+    """
+    pid = _listen_pid(port)
+    if not pid:
+        return {}
+    exe = _pid_exe(pid)
+    return {"pid": pid, "exe": exe,
+            "is_adb": bool(exe) and os.path.basename(exe).lower() in ADB_EXE_NAMES}
+
+
+def parse_adb_version(text):
+    """从 `adb version` 输出解析 (adb_version, platform_version)。"""
+    t = str(text or "")
+    m = re.search(r"Android Debug Bridge version\s+([0-9][0-9.]*)", t)
+    adb_v = m.group(1) if m else ""
+    m2 = re.search(r"(?m)^\s*Version\s+([0-9][0-9.]*)", t)
+    return adb_v, (m2.group(1) if m2 else "")
+
+
+def _ver_tuple(s):
+    nums = re.findall(r"\d+", str(s or ""))
+    t = tuple(int(x) for x in nums[:4])
+    return t + (0,) * (4 - len(t))
+
+
+def probe_adb(exe, timeout=8):
+    """实跑 `adb version` 验证某个 adb 能否使用（`version` 不会启动 server）。"""
+    kw = {}
+    if os.name == "nt":
+        kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        p = subprocess.run([str(exe), "version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           stdin=subprocess.DEVNULL, timeout=timeout, **kw)
+    except Exception as ex:
+        return {"ok": False, "adb_version": "", "platform_version": "", "err": str(ex)[:120]}
+    text = ((p.stdout or b"").decode("utf-8", "replace")
+            + (p.stderr or b"").decode("utf-8", "replace"))
+    adb_v, plat = parse_adb_version(text)
+    okv = p.returncode == 0 and "Android Debug Bridge" in text
+    return {"ok": okv, "adb_version": adb_v, "platform_version": plat,
+            "err": "" if okv else (text.strip().replace("\r", " ")[:120] or "无法执行")}
+
+
+def _guess_adb_paths():
+    """常见安装位置的 adb 候选 → [(path, source)]（只返回真实存在的文件）。"""
+    env = os.environ
+    here = os.path.dirname(os.path.abspath(
+        sys.executable if getattr(sys, "frozen", False) else __file__))
+    out, seen = [], set()
+
+    def add(p, src):
         try:
             if p and os.path.isfile(p):
-                return os.path.abspath(p)
+                p = os.path.abspath(p)
+                k = os.path.normcase(p)
+                if k not in seen:
+                    seen.add(k)
+                    out.append((p, src))
         except Exception:
+            pass
+
+    # 程序同目录（随包外挂 adb/ 或 platform-tools/）
+    add(os.path.join(here, "adb.exe"), "here")
+    for sub in ("adb", "platform-tools", "tools", "bin"):
+        add(os.path.join(here, sub, "adb.exe"), "here")
+    # PATH
+    w = shutil.which("adb")
+    if w:
+        add(w, "path")
+    # SDK 环境变量 + 常见 SDK 位置
+    for key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        v = env.get(key)
+        if v:
+            add(os.path.join(v, "platform-tools", "adb.exe"), "sdk")
+            add(os.path.join(v, "adb.exe"), "sdk")
+    la = env.get("LOCALAPPDATA") or ""
+    up = env.get("USERPROFILE") or ""
+    pf = env.get("ProgramFiles") or ""
+    pf86 = env.get("ProgramFiles(x86)") or ""
+    pd = env.get("ProgramData") or ""
+    for base in (la, up, pf, pf86):
+        if not base:
             continue
-    return ""
+        add(os.path.join(base, "Android", "Sdk", "platform-tools", "adb.exe"), "sdk")
+        add(os.path.join(base, "platform-tools", "adb.exe"), "sdk")
+        add(os.path.join(base, "Android", "platform-tools", "adb.exe"), "sdk")
+    for drv in ("C:\\", "D:\\", "E:\\"):
+        add(os.path.join(drv, "platform-tools", "adb.exe"), "sdk")
+    if pd:
+        for sub in ("chocolatey", "chocolatey\\bin", "scoop", "scoop\\shims"):
+            add(os.path.join(pd, sub, "adb.exe"), "path")
+    # 常见投屏 / 镜像工具（Escrcpy、QtScrcpy、scrcpy 解压包）
+    if la:
+        add(os.path.join(la, "Programs", "Escrcpy", "resources", "extra", "win",
+                         "scrcpy", "adb.exe"), "known")
+        add(os.path.join(la, "Programs", "scrcpy", "adb.exe"), "known")
+        add(os.path.join(la, "Programs", "QtScrcpy", "adb.exe"), "known")
+    for base in (pf, pf86):
+        if not base:
+            continue
+        add(os.path.join(base, "Escrcpy", "resources", "extra", "win",
+                         "scrcpy", "adb.exe"), "known")
+        add(os.path.join(base, "scrcpy", "adb.exe"), "known")
+        add(os.path.join(base, "QtScrcpy", "adb.exe"), "known")
+    if up:
+        for sub in ("QtScrcpy", "scrcpy", "platform-tools"):
+            add(os.path.join(up, sub, "adb.exe"), "known")
+    # 常见安卓模拟器（雷电 / MuMu / 夜神 / 蓝叠）——若安装在被改过的盘符，靠注册表反查兜底
+    emu_bases = [b for b in (pf, pf86, os.path.join(la, "Programs") if la else "", "C:\\", "D:\\") if b]
+    for base in emu_bases:
+        add(os.path.join(base, "LDPlayer", "LDPlayer9", "adb.exe"), "known")
+        add(os.path.join(base, "LDPlayer", "LDPlayer4", "adb.exe"), "known")
+        add(os.path.join(base, "Netease", "MuMuPlayer-12.0", "shell", "adb.exe"), "known")
+        add(os.path.join(base, "Netease", "MuMu Player 12", "shell", "adb.exe"), "known")
+        add(os.path.join(base, "Nox", "bin", "nox_adb.exe"), "known")
+        add(os.path.join(base, "BlueStacks_nxt", "HD-Adb.exe"), "known")
+        add(os.path.join(base, "BlueStacks", "HD-Adb.exe"), "known")
+        add(os.path.join(base, "Netease", "MuMu", "nx_main", "adb.exe"), "known")
+        add(os.path.join(base, "i4Tools9", "files", "adb", "adb.exe"), "known")
+    return out
+
+
+def _reg_cmd_path(v):
+    """注册表里的命令/图标串 → 文件路径（去引号、去 `,0`、去参数）。"""
+    s = str(v or "").strip()
+    if not s:
+        return ""
+    s = os.path.expandvars(s)
+    if s.startswith('"'):
+        i = s.find('"', 1)
+        return s[1:i] if i > 0 else s.strip('"')
+    low = s.lower()
+    j = low.find(".exe")
+    if j > 0:
+        return s[:j + 4]
+    return s.split(",")[0].strip()
+
+
+def _reg_install_dirs():
+    """从注册表「卸载」项推出已安装程序的目录 → 存在的目录列表（去重）。"""
+    dirs, seen = [], set()
+    if os.name != "nt":
+        return dirs
+    try:
+        import winreg
+    except Exception:
+        return dirs
+
+    def _add(d):
+        try:
+            d = _reg_cmd_path(d)
+            if not d or len(d) < 3 or d[1:2] != ":":
+                return
+            for _ in range(4):
+                if os.path.isdir(d):
+                    break
+                nd = os.path.dirname(d.rstrip("\\/"))
+                if not nd or nd == d:
+                    return
+                d = nd
+            k = os.path.normcase(d)
+            if k not in seen:
+                seen.add(k)
+                dirs.append(d)
+        except Exception:
+            return
+
+    roots = [
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_LOCAL_MACHINE,
+         r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+    ]
+    for hive, path in roots:
+        try:
+            key = winreg.OpenKey(hive, path)
+        except OSError:
+            continue
+        try:
+            i = 0
+            while True:
+                try:
+                    sub = winreg.EnumKey(key, i)
+                except OSError:
+                    break
+                i += 1
+                try:
+                    with winreg.OpenKey(key, sub) as k:
+                        for nm in ("InstallLocation", "DisplayIcon", "UninstallString"):
+                            try:
+                                _add(winreg.QueryValueEx(k, nm)[0])
+                            except OSError:
+                                continue
+                except OSError:
+                    continue
+        finally:
+            try:
+                key.Close()
+            except Exception:
+                pass
+    return dirs
+
+
+def _find_adb_under(root, max_depth=3, budget=None, deadline=None):
+    """在 root 下有限深度找 adb 类可执行文件（不跟符号链接、跳过噪音目录）。"""
+    out = []
+    root = str(root or "").rstrip("\\/")
+    if not root or not os.path.isdir(root):
+        return out
+    base = root.count(os.sep)
+
+    def _stopped():
+        if budget is not None and budget[0] <= 0:
+            return True
+        if deadline is not None:
+            import time as _t
+            if _t.time() > deadline:
+                return True
+        return False
+
+    for cur, dirs, files in os.walk(root, topdown=True, onerror=lambda e: None):
+        if _stopped():
+            break
+        if cur.rstrip("\\/").count(os.sep) - base >= max_depth:
+            dirs[:] = []
+        dirs[:] = [d for d in dirs if d.lower() not in _SKIP_DIRS]
+        if budget is not None:
+            budget[0] -= len(dirs) + len(files)
+        for fn in files:
+            if fn.lower() in ADB_EXE_NAMES:
+                out.append(os.path.join(cur, fn))
+    return out
+
+
+def _scan_adb(seconds=5.0):
+    """有界扫描常见安装根目录（找不到任何 adb 时才触发，限时/限量）。"""
+    import time as _t
+    deadline = _t.time() + float(seconds)
+    env = os.environ
+    roots = []
+    for key in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "APPDATA", "USERPROFILE"):
+        v = env.get(key)
+        if v and os.path.isdir(v):
+            roots.append(v)
+    skip = {"windows", "$recycle.bin", "system volume information", "programdata",
+            "msocache", "perflogs", "recovery", "documents and settings", "config.msi"}
+    for drv in "CDEFGH":
+        base = drv + ":\\"
+        try:
+            with os.scandir(base) as it:
+                for e in it:
+                    try:
+                        if e.is_dir(follow_symlinks=False) and e.name.lower() not in skip:
+                            roots.append(e.path)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    budget = [30000]
+    found, seen = [], set()
+    for r in roots:
+        if _t.time() > deadline or budget[0] <= 0:
+            break
+        for p in _find_adb_under(r, max_depth=4, budget=budget, deadline=deadline):
+            k = os.path.normcase(p)
+            if k not in seen:
+                seen.add(k)
+                found.append(p)
+    return found
+
+
+def discover_adb(explicit="", probe=None, scan=None, use_registry=True, is64=None, known=None):
+    """找一个能用的 adb → {best, candidates, running, scanned, is64}。
+
+    优先级：显式指定 → 正在运行的 adb server 的 exe（借用，零冲突）→ 程序同目录 →
+    PATH / SDK / 常见安装位置 → 注册表「已安装程序」反查 → （仍无）有界扫描。
+    每个候选做两步校验：PE 架构能否在当前系统跑 + 实跑 `adb version`。
+    """
+    import time as _t
+    probe = probe or probe_adb
+    if is64 is None:
+        is64 = os_is_64bit()
+    cand, seen = [], set()
+
+    def push(path, source):
+        try:
+            if not path:
+                return
+            p = os.path.abspath(str(path))
+            k = os.path.normcase(p)
+            if k in seen or not os.path.isfile(p):
+                return
+            seen.add(k)
+            cand.append((p, source))
+        except Exception:
+            pass
+
+    if explicit:
+        push(explicit, "explicit")
+    running = running_adb_server() if os.name == "nt" else {}
+    if running.get("is_adb") and running.get("exe"):
+        push(running["exe"], "running")
+    for p, src in (known if known is not None else _guess_adb_paths()):
+        push(p, src)
+
+    ranked = []
+
+    def evaluate(path, source):
+        base = os.path.basename(path).lower()
+        arch = pe_machine(path)
+        e = {"path": path, "source": source, "arch": arch,
+             "name_std": base == "adb.exe", "ok": False,
+             "adb_version": "", "platform_version": "", "reason": ""}
+        ok_arch, why = arch_runnable(arch, is64)
+        if not ok_arch:
+            e["reason"] = why
+        else:
+            r = probe(path) or {}
+            if r.get("ok"):
+                e["ok"] = True
+                e["adb_version"] = r.get("adb_version", "")
+                e["platform_version"] = r.get("platform_version", "")
+            else:
+                e["reason"] = r.get("err") or "无法执行（adb version 失败）"
+        ranked.append(e)
+
+    for p, src in cand:
+        evaluate(p, src)
+
+    # 注册表反查 / 有界扫描都是「前面已经找到可用 adb 就不做」的兜底
+    if use_registry and not any(e["ok"] for e in ranked):
+        budget = [20000]
+        deadline = _t.time() + 5.0
+        for d in _reg_install_dirs():
+            for p in _find_adb_under(d, max_depth=3, budget=budget, deadline=deadline):
+                push(p, "reg")
+        while len(ranked) < len(cand):
+            evaluate(*cand[len(ranked)])
+
+    scanned = False
+    if scan is None:
+        scan = not any(e["ok"] for e in ranked)
+    if scan and not any(e["ok"] for e in ranked):
+        scanned = True
+        for p in _scan_adb():
+            if os.path.normcase(os.path.abspath(p)) not in seen:
+                push(p, "scan")
+        while len(ranked) < len(cand):
+            evaluate(*cand[len(ranked)])
+
+    def _key(e):
+        pv = _ver_tuple(e.get("platform_version") or e.get("adb_version"))
+        return (0 if e["ok"] else 1,
+                0 if e["source"] == "explicit" else 1,
+                0 if e["source"] == "running" else 1,
+                0 if e["name_std"] else 1,
+                tuple(-x for x in pv),
+                0 if e["arch"] == "x86" else 1,
+                _SRC_RANK.get(e["source"], 9),
+                e["path"].lower())
+
+    ranked.sort(key=_key)
+    best = ranked[0]["path"] if ranked and ranked[0]["ok"] else ""
+    return {"best": best, "candidates": ranked, "running": running,
+            "scanned": scanned, "is64": is64}
+
+
+def find_adb(explicit=""):
+    """定位 adb.exe：显式指定 → 借用运行中的 adb → 常见位置 → 注册表反查 → 有界扫描。"""
+    try:
+        return discover_adb(explicit=explicit).get("best", "") or ""
+    except Exception:
+        return ""
 
 
 def parse_devices(text):
@@ -438,6 +986,7 @@ class Adb(object):
         if r["ok"]:
             m = re.search(r"version\s+([0-9][0-9.]*)", text)
             r["version"] = m.group(1) if m else ""
+            r["platform"] = parse_adb_version(text)[1]
         return r
 
     def connect(self, addr):
@@ -498,6 +1047,50 @@ class Adb(object):
     # -- 传输 --
     def push(self, local, remote, timeout=PUSH_TIMEOUT):
         return self._run(["push", os.path.abspath(local), _collapse(remote)], timeout=timeout)
+
+    def pull(self, remote, local, timeout=PULL_TIMEOUT):
+        return self._run(["pull", _collapse(remote), os.path.abspath(local)], timeout=timeout)
+
+    # -- 设备文件浏览 --
+    def ls(self, remote, timeout=25):
+        """列远端目录。返回 {ok, entries, msg, path, out, err}。
+
+        `/sdcard` 这类是符号链接：`ls -la /sdcard`（不带尾斜杠）只列出链接自身一行，
+        必须带尾斜杠才会跟随链接（Android 6 电视盒子实测如此）。
+        """
+        d = _collapse(remote)
+        target = d if d == "/" else d + "/"
+        r = self.shell("ls -la %s" % shq(target), timeout=timeout)
+        out = r.get("out") or ""
+        err = r.get("err") or ""
+        low = (out + "\n" + err).lower()
+        msg = ""
+        entries = []
+        if "no such file" in low or "does not exist" in low:
+            msg = "目录不存在：%s" % d
+        elif "permission denied" in low:
+            msg = "没有权限访问：%s（系统受限目录）" % d
+        elif "not a directory" in low:
+            msg = "不是目录：%s" % d
+        else:
+            entries = parse_ls(out)
+            if r.get("rc") not in (0, None) and not entries and not out.strip():
+                msg = explain_adb_error(err or out)
+        return {"ok": not msg, "entries": entries if not msg else [], "msg": msg,
+                "path": d, "out": out, "err": err}
+
+    def rm_path(self, remote, is_dir=False, timeout=60):
+        """删除远端文件或目录（不可逆）。拒绝删除根目录。"""
+        d = _collapse(remote)
+        if d in ("", "/"):
+            return {"ok": False, "msg": "拒绝删除根目录", "out": "", "err": "拒绝删除根目录"}
+        r = self.shell("rm -rf %s" % shq(d), timeout=timeout)
+        text = ((r.get("err") or "") + "\n" + (r.get("out") or "")).lower()
+        ok = bool(r.get("ok")) and "permission denied" not in text \
+            and "read-only file system" not in text
+        r["ok"] = ok
+        r["msg"] = "" if ok else explain_adb_error(text)
+        return r
 
 
 # ---------------------------------------------------------------- 上传执行
